@@ -3,6 +3,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let builder = tonic_prost_build::configure().build_client(false);
 
+    // Compiled separately: all the calls of go-plugin are implemented,
+    // so a missing one must be a compilation error
     builder
         .clone()
         .compile_fds(protox::compile(["plugin.proto"], ["proto"])?)?;
