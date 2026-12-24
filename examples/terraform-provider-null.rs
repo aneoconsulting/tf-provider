@@ -19,14 +19,14 @@ use std::borrow::Cow;
 use anyhow::Result;
 use async_trait::async_trait;
 use rand::distr::Alphanumeric;
-use rand::{rng, RngExt};
+use rand::{RngExt, rng};
 use serde::{Deserialize, Serialize};
 
 use tf_provider::schema::{
     Attribute, AttributeConstraint, AttributeType, Block, Description, Schema,
 };
 use tf_provider::value::{ValueEmpty, ValueMap, ValueString};
-use tf_provider::{map, serve, AttributePath, Diagnostics, Provider, Resource};
+use tf_provider::{AttributePath, Diagnostics, Provider, Resource, map, serve};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct NullState<'a> {

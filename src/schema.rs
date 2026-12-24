@@ -16,7 +16,7 @@
 
 use std::{collections::HashMap, fmt::Display, hash::Hash};
 
-use serde::{ser::SerializeMap, Serialize};
+use serde::{Serialize, ser::SerializeMap};
 
 use crate::tfplugin6;
 
@@ -183,8 +183,8 @@ fn cvt_nested_blocks_tf6(
 fn cvt_attributes_tf6(
     attrs: &HashMap<String, Attribute>,
 ) -> ::prost::alloc::vec::Vec<tfplugin6::schema::Attribute> {
-    use tfplugin6::schema::object::NestingMode;
     use tfplugin6::schema::Object;
+    use tfplugin6::schema::object::NestingMode;
     attrs
         .iter()
         .map(|(name, attr)| {

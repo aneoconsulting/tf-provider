@@ -1,7 +1,7 @@
 [package]
 authors = ["Florian Lemaitre <flemaitre@aneo.fr>"]
 description = "Plugin framework for Terraform and ToFu"
-edition = "2021"
+edition = "2024"
 include = ["**/*.rs", "Cargo.toml", "LICENSE", "README.md", "proto/*.proto"]
 license = "Apache-2.0"
 name = "tf-provider"
@@ -18,7 +18,7 @@ strip = "debuginfo"
 anyhow = "1.0"
 async-stream = "0.3"
 async-trait = "0.1"
-base64 = "0.22"
+base64 = "0.23"
 futures = "0.3"
 prost = "0.14"
 rcgen = "0.14"
@@ -32,7 +32,7 @@ tokio-stream = { version = "0.1", features = ["net", "sync"] }
 tokio-util = "0.7"
 tonic = { version = "0.14", features = ["tls-ring", "transport"] }
 tonic-prost = { version = "0.14", features = [] }
-tower-http = { version = "0.6", features = ["trace"] }
+tower-http = { version = "0.7", features = ["trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "std"] }
 

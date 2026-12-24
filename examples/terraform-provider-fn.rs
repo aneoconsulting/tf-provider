@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tf_provider::schema::{Block, Description, FunctionSchema, Parameter, Schema, Type};
 use tf_provider::value::ValueEmpty;
-use tf_provider::{map, serve, Diagnostics, Function, Provider};
+use tf_provider::{Diagnostics, Function, Provider, map, serve};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Add;

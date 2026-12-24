@@ -92,7 +92,7 @@ pub type ValueMap<'a, T> = Value<BTreeMap<Cow<'a, str>, T>>;
 /// Serde codec to encode a nullable as a vec that has either zero or one element
 pub mod serde_as_vec {
     use anyhow::anyhow;
-    use serde::{de::Error, ser::SerializeSeq, Deserialize, Serialize};
+    use serde::{Deserialize, Serialize, de::Error, ser::SerializeSeq};
 
     use super::Value;
     use crate::utils::serde_unknown;
