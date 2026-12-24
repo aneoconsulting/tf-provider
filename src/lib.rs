@@ -35,6 +35,7 @@
 
 mod attribute_path;
 mod data_source;
+mod de;
 mod diagnostics;
 mod ephemeral_resource;
 mod function;

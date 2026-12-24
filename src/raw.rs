@@ -16,8 +16,11 @@
 
 //! [`RawValue`] module
 
-use crate::{diagnostics::Diagnostics, tfplugin6};
+use std::fmt::Display;
+
+use crate::{attribute_path::AttributePath, diagnostics::Diagnostics, tfplugin6};
 use serde::{Deserialize, Serialize};
+use serde_path_to_error::Segment;
 
 /// Encode a dynamic value with either Message Pack or JSON encoding
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -30,6 +33,25 @@ pub enum RawValue {
 
 const NULL_MESSAGE_PACK: [u8; 1] = [0xc0_u8];
 const NULL_JSON: &str = "null";
+
+/// Report a deserialization error on the attribute where it occured
+fn report(diags: &mut Diagnostics, path: &serde_path_to_error::Path, error: &dyn Display) {
+    let mut attribute = AttributePath::root();
+    for segment in path {
+        match segment {
+            Segment::Seq { index } => attribute.add_index(*index as i64),
+            // Struct fields and map keys cannot be distinguished
+            Segment::Map { key } => attribute.add_attribute(key.clone()),
+            Segment::Enum { .. } | Segment::Unknown => break,
+        };
+    }
+    if attribute.steps.is_empty() {
+        diags.root_error_short(error.to_string());
+    } else {
+        let detail = format!("Could not decode `{attribute}`");
+        diags.error(error.to_string(), detail, attribute);
+    }
+}
 
 impl RawValue {
     /// Check if the encoded value is null
@@ -60,13 +82,10 @@ impl RawValue {
                 } else {
                     mp.as_slice()
                 };
-                match rmp_serde::from_slice::<T>(slice) {
-                    Ok(value) => Some(value),
-                    Err(err) => {
-                        diags.root_error_short(err.to_string());
-                        None
-                    }
-                }
+                let mut deserializer = rmp_serde::Deserializer::from_read_ref(slice);
+                serde_path_to_error::deserialize(&mut deserializer)
+                    .map_err(|err| report(diags, err.path(), err.inner()))
+                    .ok()
             }
             Self::Json(json) => {
                 let slice = if json.is_empty() {
@@ -74,8 +93,12 @@ impl RawValue {
                 } else {
                     json.as_slice()
                 };
-                match serde_json::from_slice::<T>(slice) {
-                    Ok(value) => Some(value),
+                let mut deserializer = serde_json::Deserializer::from_slice(slice);
+                let value = serde_path_to_error::deserialize(&mut deserializer)
+                    .map_err(|err| report(diags, err.path(), err.inner()))
+                    .ok()?;
+                match deserializer.end() {
+                    Ok(()) => Some(value),
                     Err(err) => {
                         diags.root_error_short(err.to_string());
                         None

@@ -41,7 +41,7 @@ use crate::utils::serde_unknown;
 /// - [`Value::Unknown`] has no option counterpart and represent a value that is currently unknown, but will be known later on.
 ///
 /// [`Value::Unknown`] is *not* a [`Future`], but merely a tag.
-#[derive(Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash, Default, Serialize, Deserialize)]
+#[derive(Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash, Default, Serialize)]
 #[serde(untagged)]
 pub enum Value<T> {
     /// Value is present
@@ -50,12 +50,12 @@ pub enum Value<T> {
     #[default]
     Null,
     /// Value is unknown
-    #[serde(with = "serde_unknown")]
+    #[serde(serialize_with = "serde_unknown::serialize")]
     Unknown,
 }
 
 /// Value whose type is not known in advance
-#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize)]
 #[serde(untagged)]
 pub enum ValueAny {
     /// String
@@ -72,7 +72,7 @@ pub enum ValueAny {
     #[default]
     Null,
     /// Value is unknown
-    #[serde(with = "serde_unknown")]
+    #[serde(serialize_with = "serde_unknown::serialize")]
     Unknown,
 }
 
