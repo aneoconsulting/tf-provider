@@ -7,6 +7,9 @@ on:
 
 name: Test
 
+# No permission by default: each job asks for what it needs
+permissions: {}
+
 jobs:
   dump-ctx:
     name: Context
@@ -16,6 +19,8 @@ jobs:
         uses: crazy-max/ghaction-dump-context@v2
   build-and-release:
     name: Build and Test
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -77,6 +82,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Install toolchain
         if: ${{ !contains(matrix.toolchain, 'nightly') }}
         uses: dtolnay/rust-toolchain@stable
