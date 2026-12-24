@@ -25,7 +25,6 @@ use crate::raw::RawValue;
 use crate::server::Server;
 use crate::tfplugin6 as tf;
 use crate::utils::{CollectDiagnostics, OptionExpand};
-use crate::write_only;
 
 #[tonic::async_trait]
 impl tf::provider_server::Provider for Arc<Server> {
@@ -135,22 +134,7 @@ impl tf::provider_server::Provider for Arc<Server> {
             self.get_resource(&mut diags, &request.type_name),
             request.config,
         ) {
-            let config = RawValue::from(config);
-            let write_only_allowed = request
-                .client_capabilities
-                .is_some_and(|capabilities| capabilities.write_only_attributes_allowed);
-            if !write_only_allowed && let Some((_, schema)) = self.resources.get(&request.type_name)
-            {
-                // Otherwise, the client would complain that the provider returns null for the attribute
-                for path in write_only::find(&schema.block, &config) {
-                    diags.error(
-                        "Write-only attribute is not supported",
-                        "Setting a write-only attribute requires Terraform 1.11 or later, or OpenTofu 1.11 or later.",
-                        path,
-                    );
-                }
-            }
-            resource.validate(&mut diags, config).await
+            resource.validate(&mut diags, config.into()).await
         } else {
             None
         }
@@ -213,9 +197,7 @@ impl tf::provider_server::Provider for Arc<Server> {
 
         Ok(tonic::Response::new(tf::upgrade_resource_state::Response {
             diagnostics: diags.into(),
-            // The attribute might not have been write-only when the state was stored
-            upgraded_state: upgraded_state
-                .map(|state| self.clear_write_only(&request.type_name, state).into()),
+            upgraded_state: upgraded_state.map(Into::into),
         }))
     }
     /// ////// One-time initialization, called before other functions below
@@ -270,7 +252,7 @@ impl tf::provider_server::Provider for Arc<Server> {
             .expand();
 
         Ok(tonic::Response::new(tf::read_resource::Response {
-            new_state: state.map(|state| self.clear_write_only(&request.type_name, state).into()),
+            new_state: state.map(Into::into),
             diagnostics: diags.into(),
             private: private_state.unwrap_or_default(),
             ..Default::default()
@@ -297,8 +279,7 @@ impl tf::provider_server::Provider for Arc<Server> {
             request.provider_meta,
         ) {
             let prior_state = RawValue::from(prior_state);
-            // Terraform keeps the write-only attributes in the proposed state
-            let proposed_state = self.clear_write_only(&request.type_name, proposed_state.into());
+            let proposed_state = RawValue::from(proposed_state);
             let config_state = RawValue::from(config_state);
 
             match (
@@ -352,7 +333,7 @@ impl tf::provider_server::Provider for Arc<Server> {
         }
         .map(|(state, private_state, triggers)| {
             (
-                self.clear_write_only(&request.type_name, state).into(),
+                state.into(),
                 private_state,
                 triggers.into_iter().map(|attr| attr.into()).collect(),
             )
@@ -442,7 +423,7 @@ impl tf::provider_server::Provider for Arc<Server> {
         .expand();
 
         Ok(tonic::Response::new(tf::apply_resource_change::Response {
-            new_state: state.map(|state| self.clear_write_only(&request.type_name, state).into()),
+            new_state: state.map(Into::into),
             private: private_state.unwrap_or_default(),
             diagnostics: diags.into(),
             legacy_type_system: false,
@@ -464,8 +445,8 @@ impl tf::provider_server::Provider for Arc<Server> {
         .collect_diagnostics(&mut diags)
         .map(
             |(state, private_state)| tf::import_resource_state::ImportedResource {
-                state: Some(self.clear_write_only(&request.type_name, state).into()),
                 type_name: request.type_name,
+                state: Some(state.into()),
                 private: private_state,
                 ..Default::default()
             },

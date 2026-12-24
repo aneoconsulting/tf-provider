@@ -354,14 +354,17 @@ impl Display for AttributeType {
 /// The value of a write-only attribute is never stored in the plan, nor in the state.
 /// They are meant for secrets, and are the only attributes that accept ephemeral values.
 ///
-/// - The value is only available in the configuration of the resource:
+/// - The value must be read from the configuration of the resource:
 ///   `config`, and `config_state` in the methods of [`Resource`](crate::Resource).
-///   It is null in all the other states.
-/// - The states returned by the provider do not need to be cleaned: the value is replaced by null.
+/// - For now, it is the responsibility of the implementer to set the attribute to null in all the states it returns:
+///   the library does not do it, and Terraform reports an error if the attribute is not null.
+///   In particular, the value is present in the proposed state, so it must be removed from the planned state.
+/// - To make an existing attribute write-only, the version of the schema must be increased,
+///   and [`Resource::upgrade`](crate::Resource::upgrade) must set the attribute to null.
 /// - Terraform cannot detect that the value has changed.
 ///   The usual solution is to have another attribute, like a version, that is changed along with the value.
 /// - They are supported only in managed resources, and not within sets.
-/// - Terraform 1.11, or OpenTofu 1.11, is required to set a value.
+/// - Terraform 1.11, or OpenTofu 1.11, is required to set a value. Older versions report an inconsistent plan.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 #[non_exhaustive]
 pub enum AttributeConstraint {

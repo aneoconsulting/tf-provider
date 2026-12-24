@@ -184,7 +184,8 @@ Such a subscriber must not write to the standard output, which is used to commun
 
 The library implements the version 6 of the Terraform plugin protocol:
 - resources, including import, and upgrade of the state from a previous version of the schema
-- write-only attributes (Terraform 1.11 or later, OpenTofu 1.11 or later)
+- write-only attributes (Terraform 1.11 or later, OpenTofu 1.11 or later).
+  For now, the provider must set them to null itself in the states it returns
 - data sources
 - functions (Terraform 1.8 or later)
 

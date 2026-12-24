@@ -47,7 +47,7 @@ use crate::data_source::DynamicDataSource;
 use crate::plugin::GrpcIo;
 use crate::provider::DynamicProvider;
 use crate::resource::DynamicResource;
-use crate::{Diagnostics, raw::RawValue, schema::Schema, write_only};
+use crate::{Diagnostics, schema::Schema};
 
 const CORE_PROTOCOL_VERSION: u8 = 1;
 
@@ -152,13 +152,6 @@ impl Server {
         } else {
             diags.root_error_short(format!("Could not find resource `{}` in provider", name));
             None
-        }
-    }
-    /// Replace by null all the write-only attributes in the state of a resource
-    pub(crate) fn clear_write_only(&self, resource: &str, state: RawValue) -> RawValue {
-        match self.resources.get(resource) {
-            Some((_, schema)) => write_only::clear(&schema.block, state),
-            None => state,
         }
     }
     pub(crate) fn get_data_source<'a>(
