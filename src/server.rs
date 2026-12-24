@@ -22,7 +22,7 @@ use std::fs::File;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, Result};
 use base64::Engine;
 use futures::TryFutureExt;
 use rcgen::{BasicConstraints, IsCa};
@@ -176,14 +176,13 @@ impl Server {
 ///
 /// It is not safe to cancel the output future
 ///
-/// # Errors
-///
-/// Fail immediately if the process has not been launched by Terraform or OpenTofu.
-///
 /// # Signals
 ///
-/// Interrupts (Ctrl-C) are ignored from the first call, and until the end of the process.
+/// If the provider is launched by Terraform or OpenTofu, interrupts (Ctrl-C) are ignored
+/// from the first call, and until the end of the process.
 /// Terraform receives them as well, and is responsible for stopping the provider.
+///
+/// If the provider is launched directly, a warning is printed, and interrupts are not ignored.
 ///
 /// # See Also
 ///
@@ -202,23 +201,25 @@ pub async fn serve<U: ToString, V: DynamicProvider>(name: U, provider: V) -> Res
 ///
 /// It is not safe to cancel the output future
 ///
-/// # Errors
-///
-/// Fail immediately if the process has not been launched by Terraform or OpenTofu.
-///
 /// # Signals
 ///
-/// Interrupts (Ctrl-C) are ignored from the first call, and until the end of the process.
+/// If the provider is launched by Terraform or OpenTofu, interrupts (Ctrl-C) are ignored
+/// from the first call, and until the end of the process.
 /// Terraform receives them as well, and is responsible for stopping the provider.
+///
+/// If the provider is launched directly, a warning is printed, and interrupts are not ignored.
 ///
 /// # See Also
 ///
 /// [`serve`]
 pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> Result<()> {
-    if env::var_os(MAGIC_COOKIE_KEY).is_none_or(|cookie| cookie != MAGIC_COOKIE_VALUE) {
-        bail!(
-            "This binary is a Terraform provider. It is not meant to be executed directly.\n\
-            Please execute Terraform or OpenTofu, which will launch the provider automatically."
+    let launched_by_terraform =
+        env::var_os(MAGIC_COOKIE_KEY).is_some_and(|cookie| cookie == MAGIC_COOKIE_VALUE);
+    if !launched_by_terraform {
+        eprintln!(
+            "Warning: This binary is a Terraform provider. It is not meant to be executed directly.\n\
+            Please execute Terraform or OpenTofu, which will launch the provider automatically.\n\
+            Press Ctrl-C to stop the provider."
         );
     }
 
@@ -271,7 +272,7 @@ pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> 
     tokio::select! {
         // Interrupts must be ignored before the handshake is sent to Terraform
         biased;
-        result = ignore_interrupts() => result,
+        result = ignore_interrupts(), if launched_by_terraform => result,
         result = serve => result.map(|_| ()),
     }
 }
