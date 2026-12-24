@@ -25,7 +25,11 @@ use tonic::{Request, Response, Status};
 
 use crate::server::Server;
 
-tonic::include_proto!("plugin");
+#[allow(clippy::double_must_use)] // Generated code
+mod proto {
+    tonic::include_proto!("plugin");
+}
+pub use proto::*;
 
 #[tonic::async_trait]
 impl grpc_broker_server::GrpcBroker for Arc<Server> {
