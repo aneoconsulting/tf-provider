@@ -16,8 +16,11 @@
 
 //! [`RawValue`] module
 
-use crate::{diagnostics::Diagnostics, tfplugin6};
+use std::fmt::Display;
+
+use crate::{attribute_path::AttributePath, diagnostics::Diagnostics, tfplugin6};
 use serde::{Deserialize, Serialize};
+use serde_path_to_error::Segment;
 
 /// Encode a dynamic value with either Message Pack or JSON encoding
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -30,6 +33,25 @@ pub enum RawValue {
 
 const NULL_MESSAGE_PACK: [u8; 1] = [0xc0_u8];
 const NULL_JSON: &str = "null";
+
+/// Report a deserialization error on the attribute where it occured
+fn report(diags: &mut Diagnostics, path: &serde_path_to_error::Path, error: &dyn Display) {
+    let mut attribute = AttributePath::root();
+    for segment in path {
+        match segment {
+            Segment::Seq { index } => attribute.add_index(*index as i64),
+            // Struct fields and map keys cannot be distinguished
+            Segment::Map { key } => attribute.add_attribute(key.clone()),
+            Segment::Enum { .. } | Segment::Unknown => break,
+        };
+    }
+    if attribute.steps.is_empty() {
+        diags.root_error_short(error.to_string());
+    } else {
+        let detail = format!("Could not decode `{attribute}`");
+        diags.error(error.to_string(), detail, attribute);
+    }
+}
 
 impl RawValue {
     /// Check if the encoded value is null
@@ -60,13 +82,12 @@ impl RawValue {
                 } else {
                     mp.as_slice()
                 };
-                match rmp_serde::from_slice::<T>(slice) {
-                    Ok(value) => Some(value),
-                    Err(err) => {
-                        diags.root_error_short(err.to_string());
-                        None
-                    }
-                }
+                // Terraform uses the same representation as in JSON
+                let mut deserializer =
+                    rmp_serde::Deserializer::from_read_ref(slice).with_human_readable();
+                serde_path_to_error::deserialize(&mut deserializer)
+                    .map_err(|err| report(diags, err.path(), err.inner()))
+                    .ok()
             }
             Self::Json(json) => {
                 let slice = if json.is_empty() {
@@ -74,8 +95,12 @@ impl RawValue {
                 } else {
                     json.as_slice()
                 };
-                match serde_json::from_slice::<T>(slice) {
-                    Ok(value) => Some(value),
+                let mut deserializer = serde_json::Deserializer::from_slice(slice);
+                let value = serde_path_to_error::deserialize(&mut deserializer)
+                    .map_err(|err| report(diags, err.path(), err.inner()))
+                    .ok()?;
+                match deserializer.end() {
+                    Ok(()) => Some(value),
                     Err(err) => {
                         diags.root_error_short(err.to_string());
                         None
@@ -85,7 +110,32 @@ impl RawValue {
         }
     }
 
-    /// Serialize `value` into a Message Pack encoded [`Vec<u8>`]
+    /// Deserialize a private state encoded by [`serialize_private_state`](Self::serialize_private_state)
+    ///
+    /// # Arguments
+    ///
+    /// * `diags` - diagnostics where deserialization errors and warnings are reported
+    /// * `data` - encoded private state
+    ///
+    /// # Remarks
+    ///
+    /// Returns [`None`] iff there is an error reported in diagnostics
+    pub fn deserialize_private_state<'a, T>(diags: &mut Diagnostics, data: &'a [u8]) -> Option<T>
+    where
+        T: Deserialize<'a>,
+    {
+        let slice = if data.is_empty() {
+            &NULL_MESSAGE_PACK
+        } else {
+            data
+        };
+        let mut deserializer = rmp_serde::Deserializer::from_read_ref(slice);
+        serde_path_to_error::deserialize(&mut deserializer)
+            .map_err(|err| report(diags, err.path(), err.inner()))
+            .ok()
+    }
+
+    /// Serialize a private state into a Message Pack encoded [`Vec<u8>`]
     ///
     /// # Arguments
     ///
@@ -94,8 +144,12 @@ impl RawValue {
     ///
     /// # Remarks
     ///
+    /// Types that have both a text and a binary representation, like [`IpAddr`](std::net::IpAddr),
+    /// use the binary one, which is not supported by Terraform in a state.
+    /// Use [`serialize`](Self::serialize) for the states.
+    ///
     /// Returns [`None`] iff there is an error reported in diagnostics
-    pub fn serialize_vec<T>(diags: &mut Diagnostics, value: &T) -> Option<Vec<u8>>
+    pub fn serialize_private_state<T>(diags: &mut Diagnostics, value: &T) -> Option<Vec<u8>>
     where
         T: Serialize,
     {
@@ -106,6 +160,18 @@ impl RawValue {
                 None
             }
         }
+    }
+
+    /// Former name of [`serialize_private_state`](Self::serialize_private_state)
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `serialize_private_state` for private states, or `serialize` for states"
+    )]
+    pub fn serialize_vec<T>(diags: &mut Diagnostics, value: &T) -> Option<Vec<u8>>
+    where
+        T: Serialize,
+    {
+        Self::serialize_private_state(diags, value)
     }
 
     /// Serialize `value` into a [`RawValue`]
@@ -122,7 +188,18 @@ impl RawValue {
     where
         T: Serialize,
     {
-        Some(Self::MessagePack(Self::serialize_vec(diags, value)?))
+        let mut data = Vec::new();
+        // Terraform expects the same representation as in JSON
+        let mut serializer = rmp_serde::Serializer::new(&mut data)
+            .with_struct_map()
+            .with_human_readable();
+        match value.serialize(&mut serializer) {
+            Ok(()) => Some(Self::MessagePack(data)),
+            Err(err) => {
+                diags.root_error_short(err.to_string());
+                None
+            }
+        }
     }
 }
 

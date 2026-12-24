@@ -349,7 +349,8 @@ impl<'de> de::SeqAccess<'de> for Decoder<'de> {
                 match param {
                     RawValue::MessagePack(bytes) => {
                         let mut deserializer =
-                            rmp_serde::Deserializer::from_read_ref(bytes.as_slice());
+                            rmp_serde::Deserializer::from_read_ref(bytes.as_slice())
+                                .with_human_readable();
                         match seed.deserialize(&mut deserializer) {
                             Ok(value) => Ok(Some(value)),
                             Err(err) => Err(DecoderError::MsgPackError(index, err)),
