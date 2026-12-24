@@ -322,8 +322,14 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn failed_renewal_keeps_private_state() {
+    #[test]
+    fn failed_renewal_keeps_private_state() {
+        // Miri does not support the IO driver enabled by `#[tokio::test]` on all the platforms
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        runtime.unwrap().block_on(renew_until_failure());
+    }
+
+    async fn renew_until_failure() {
         let provider: Box<dyn DynamicProvider> = TestProvider.into();
         let server = Arc::new(Server::new("test".into(), provider));
         let type_name = || "test_lease".to_string();
