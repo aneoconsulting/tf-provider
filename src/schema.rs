@@ -14,6 +14,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! Schema of the providers, resources, data sources, and functions
+//!
+//! A [`Schema`] is a versioned [`Block`], which is composed of [`Attribute`]s and [`NestedBlock`]s.
+//! Functions are described with a [`FunctionSchema`] instead.
+
 use std::{collections::HashMap, fmt::Display, hash::Hash};
 
 use serde::{Serialize, ser::SerializeMap};
