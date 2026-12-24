@@ -48,6 +48,13 @@ use crate::{schema::Schema, Diagnostics};
 
 const CORE_PROTOCOL_VERSION: u8 = 1;
 
+/// Environment variable set by Terraform and OpenTofu when they launch a provider
+const MAGIC_COOKIE_KEY: &str = "TF_PLUGIN_MAGIC_COOKIE";
+const MAGIC_COOKIE_VALUE: &str = "d602bf8f470bc67ca7faa0386276bbdd4330efaf76d1a219cb4d6991ca9872b2";
+
+/// Maximum size of the messages received from Terraform (same as terraform-plugin-go)
+const MAX_MESSAGE_SIZE: usize = 256 << 20;
+
 /// TF provider server
 pub(crate) struct Server {
     pub(crate) provider: Box<dyn DynamicProvider>,
@@ -169,6 +176,14 @@ impl Server {
 ///
 /// It is not safe to cancel the output future
 ///
+/// # Signals
+///
+/// If the provider is launched by Terraform or OpenTofu, interrupts (Ctrl-C) are ignored
+/// from the first call, and until the end of the process.
+/// Terraform receives them as well, and is responsible for stopping the provider.
+///
+/// If the provider is launched directly, a warning is printed, and interrupts are not ignored.
+///
 /// # See Also
 ///
 /// [`serve_dynamic`]
@@ -186,21 +201,42 @@ pub async fn serve<U: ToString, V: DynamicProvider>(name: U, provider: V) -> Res
 ///
 /// It is not safe to cancel the output future
 ///
+/// # Signals
+///
+/// If the provider is launched by Terraform or OpenTofu, interrupts (Ctrl-C) are ignored
+/// from the first call, and until the end of the process.
+/// Terraform receives them as well, and is responsible for stopping the provider.
+///
+/// If the provider is launched directly, a warning is printed, and interrupts are not ignored.
+///
 /// # See Also
 ///
 /// [`serve`]
 pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> Result<()> {
+    let launched_by_terraform =
+        env::var_os(MAGIC_COOKIE_KEY).is_some_and(|cookie| cookie == MAGIC_COOKIE_VALUE);
+    if !launched_by_terraform {
+        eprintln!(
+            "Warning: This binary is a Terraform provider. It is not meant to be executed directly.\n\
+            Please execute Terraform or OpenTofu, which will launch the provider automatically.\n\
+            Press Ctrl-C to stop the provider."
+        );
+    }
+
     let server = Arc::new(Server::new(name, provider));
     let addrs = SockAddrIter::new()?;
     let (tcp_stream, endpoint) = listen(addrs)?;
 
     if let Ok(path) = env::var("PLUGIN_LOG_FILE") {
         let log_file = File::create(path)?;
-        tracing_subscriber::fmt()
+        if let Err(err) = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)
             .with_ansi(false)
             .with_writer(Mutex::new(log_file))
-            .init();
+            .try_init()
+        {
+            eprintln!("PLUGIN_LOG_FILE is ignored: {err}");
+        }
     }
 
     let tls_config = TlsConfig::new()?;
@@ -211,7 +247,9 @@ pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> 
         .add_service(GrpcBrokerServer::new(server.clone()))
         .add_service(GrpcControllerServer::new(server.clone()))
         .add_service(GrpcStdioServer::new(server.clone()))
-        .add_service(ProviderServer::new(server.clone()))
+        .add_service(
+            ProviderServer::new(server.clone()).max_decoding_message_size(MAX_MESSAGE_SIZE),
+        )
         .serve_with_incoming_shutdown(tcp_stream, server.cancellation_token.cancelled());
 
     async fn info(endpoint: &str, der: &[u8]) -> Result<()> {
@@ -224,12 +262,31 @@ pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> 
         Ok(())
     }
 
-    try_join!(
-        serve.map_err(|e| anyhow!(e)),
-        info(&endpoint, tls_config.cert.as_slice()),
-    )?;
+    let serve = async {
+        try_join!(
+            serve.map_err(|e| anyhow!(e)),
+            info(&endpoint, tls_config.cert.as_slice()),
+        )
+    };
 
-    Ok(())
+    tokio::select! {
+        // Interrupts must be ignored before the handshake is sent to Terraform
+        biased;
+        result = ignore_interrupts(), if launched_by_terraform => result,
+        result = serve => result.map(|_| ()),
+    }
+}
+
+/// Ignore all the interrupts (Ctrl-C), only return if they cannot be caught
+///
+/// Upon Ctrl-C, the terminal interrupts both Terraform and the provider.
+/// Terraform is responsible for stopping the provider gracefully,
+/// so the provider must stay alive to finish the requests in flight.
+async fn ignore_interrupts() -> Result<()> {
+    loop {
+        tokio::signal::ctrl_c().await?;
+        tracing::debug!("Interrupt ignored");
+    }
 }
 
 #[derive(Copy, Clone)]
