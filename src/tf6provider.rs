@@ -242,6 +242,8 @@ impl tf::provider_server::Provider for Arc<Server> {
                     )
                     .await
             } else {
+                // Without an error, Terraform would consider the resource as deleted
+                diags.internal_error();
                 None
             }
             .expand();
