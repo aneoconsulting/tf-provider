@@ -22,6 +22,7 @@ use std::sync::Arc;
 use crate::attribute_path::AttributePathStep;
 use crate::diagnostics::Diagnostics;
 use crate::raw::RawValue;
+use crate::resource::MovedResource;
 use crate::server::Server;
 use crate::tfplugin6 as tf;
 use crate::utils::{CollectDiagnostics, OptionExpand};
@@ -62,7 +63,7 @@ impl tf::provider_server::Provider for Arc<Server> {
             server_capabilities: Some(tf::ServerCapabilities {
                 plan_destroy: true,
                 get_provider_schema_optional: false,
-                move_resource_state: false,
+                move_resource_state: true,
                 ..Default::default()
             }),
             diagnostics: self.init_diags.clone().into(),
@@ -110,7 +111,7 @@ impl tf::provider_server::Provider for Arc<Server> {
             server_capabilities: Some(tf::ServerCapabilities {
                 plan_destroy: true,
                 get_provider_schema_optional: false,
-                move_resource_state: false,
+                move_resource_state: true,
                 ..Default::default()
             }),
             functions,
@@ -475,15 +476,39 @@ impl tf::provider_server::Provider for Arc<Server> {
 
     async fn move_resource_state(
         &self,
-        _request: tonic::Request<tf::move_resource_state::Request>,
+        request: tonic::Request<tf::move_resource_state::Request>,
     ) -> std::result::Result<tonic::Response<tf::move_resource_state::Response>, tonic::Status>
     {
+        let request = request.into_inner();
         let mut diags = Diagnostics::default();
-        diags.root_error_short("MoveResourceState is not implemented");
+
+        let moved = if let (Some(resource), Some(source_state)) = (
+            self.get_resource(&mut diags, &request.target_type_name),
+            request.source_state,
+        ) {
+            if source_state.json.is_empty() {
+                diags.root_error_short("Moving from a legacy state is not supported");
+                None
+            } else {
+                let source = MovedResource {
+                    provider_address: request.source_provider_address,
+                    type_name: request.source_type_name,
+                    schema_version: request.source_schema_version,
+                    state: RawValue::Json(source_state.json),
+                    private_state: request.source_private,
+                };
+                resource.move_from_state(&mut diags, source).await
+            }
+        } else {
+            None
+        }
+        .collect_diagnostics(&mut diags);
+        let (state, private_state) = moved.unzip();
+
         Ok(tonic::Response::new(tf::move_resource_state::Response {
             diagnostics: diags.into(),
-            target_private: vec![],
-            target_state: None,
+            target_private: private_state.unwrap_or_default(),
+            target_state: state.map(Into::into),
             ..Default::default()
         }))
     }
