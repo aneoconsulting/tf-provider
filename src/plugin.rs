@@ -103,7 +103,7 @@ impl grpc_stdio_server::GrpcStdio for Arc<Server> {
                         if let Ok(iodata) = iodata {
                             yield iodata.clone();
                         } else if let Err(broadcast::error::RecvError::Lagged(n)) = iodata {
-                            eprintln!("IO over grpc lags behind by {n} messages!");
+                            tracing::warn!("IO over grpc lags behind by {n} messages!");
                         } else {
                             break;
                         },
