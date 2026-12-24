@@ -1,6 +1,6 @@
 // This file is part of the tf-provider project
 //
-// Copyright (C) ANEO, 2024-2024. All rights reserved.
+// Copyright (C) ANEO. All rights reserved.
 //
 // Licensed under the Apache License, Version 2.0 (the "License")
 // you may not use this file except in compliance with the License.
