@@ -658,11 +658,11 @@ impl<T: Resource> DynamicResource for T {
         planned_private_state: Vec<u8>,
         provider_meta_state: RawValue,
     ) -> Option<(RawValue, Vec<u8>)> {
-        let planned_private_state = RawValue::MessagePack(planned_private_state);
+        let raw_private_state = RawValue::MessagePack(planned_private_state);
         let (planned_state, config_state, planned_private_state, provider_meta_state) = (
             planned_state.deserialize(diags),
             config_state.deserialize(diags),
-            planned_private_state.deserialize(diags),
+            raw_private_state.deserialize(diags),
             provider_meta_state.deserialize(diags),
         )
             .factor()?;
@@ -675,11 +675,7 @@ impl<T: Resource> DynamicResource for T {
             provider_meta_state,
         )
         .await?;
-        (
-            RawValue::serialize(diags, &state),
-            RawValue::serialize_vec(diags, &private_state),
-        )
-            .factor()
+        serialize_applied(diags, &state, &private_state, &raw_private_state)
     }
     /// Apply the changes on the resource
     async fn update(
@@ -691,13 +687,13 @@ impl<T: Resource> DynamicResource for T {
         planned_private_state: Vec<u8>,
         provider_meta_state: RawValue,
     ) -> Option<(RawValue, Vec<u8>)> {
-        let planned_private_state = RawValue::MessagePack(planned_private_state);
+        let raw_private_state = RawValue::MessagePack(planned_private_state);
         let (prior_state, planned_state, config_state, planned_private_state, provider_meta_state) =
             (
                 prior_state.deserialize(diags),
                 planned_state.deserialize(diags),
                 config_state.deserialize(diags),
-                planned_private_state.deserialize(diags),
+                raw_private_state.deserialize(diags),
                 provider_meta_state.deserialize(diags),
             )
                 .factor()?;
@@ -711,11 +707,7 @@ impl<T: Resource> DynamicResource for T {
             provider_meta_state,
         )
         .await?;
-        (
-            RawValue::serialize(diags, &state),
-            RawValue::serialize_vec(diags, &private_state),
-        )
-            .factor()
+        serialize_applied(diags, &state, &private_state, &raw_private_state)
     }
     /// Destroy the resource
     async fn destroy(
@@ -763,8 +755,54 @@ impl<T: Resource> DynamicResource for T {
     }
 }
 
+/// Serialize the states of a resource that has just been created or updated
+///
+/// If only the private state cannot be serialized, the planned one is used instead:
+/// the error is reported in `diags`, but Terraform must not lose track of the resource.
+fn serialize_applied<S: Serialize, P: Serialize>(
+    diags: &mut Diagnostics,
+    state: &S,
+    private_state: &P,
+    planned_private_state: &RawValue,
+) -> Option<(RawValue, Vec<u8>)> {
+    let private_state = RawValue::serialize_vec(diags, private_state);
+    let state = RawValue::serialize(diags, state)?;
+    let private_state = private_state.unwrap_or_else(|| match planned_private_state {
+        RawValue::MessagePack(bytes) | RawValue::Json(bytes) => bytes.clone(),
+    });
+    Some((state, private_state))
+}
+
 impl<T: Resource + 'static> From<T> for Box<dyn DynamicResource> {
     fn from(value: T) -> Self {
         Box::new(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NotSerializable;
+    impl Serialize for NotSerializable {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("not serializable"))
+        }
+    }
+
+    #[test]
+    fn applied_state_is_kept_without_private_state() {
+        let planned = RawValue::MessagePack(vec![42]);
+
+        let mut diags = Diagnostics::default();
+        let (state, private) = serialize_applied(&mut diags, &1, &NotSerializable, &planned)
+            .expect("state must be kept");
+        assert_eq!(state, RawValue::MessagePack(vec![1]));
+        assert_eq!(private, vec![42]);
+        assert_eq!(diags.errors.len(), 1);
+
+        let mut diags = Diagnostics::default();
+        assert!(serialize_applied(&mut diags, &NotSerializable, &1, &planned).is_none());
+        assert_eq!(diags.errors.len(), 1);
     }
 }
