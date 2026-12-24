@@ -36,6 +36,7 @@ mod utils;
 pub mod schema;
 pub mod value;
 
+#[allow(clippy::double_must_use)] // Generated code
 mod tfplugin6 {
     tonic::include_proto!("tfplugin6");
 }

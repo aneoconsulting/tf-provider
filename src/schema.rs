@@ -142,6 +142,7 @@ impl Default for Block {
     }
 }
 
+#[allow(dead_code)] // Only used by generated types that are themselves `allow(dead_code)`
 fn cvt_nested_blocks_tf6(
     blocks: &HashMap<String, NestedBlock>,
 ) -> ::prost::alloc::vec::Vec<tfplugin6::schema::NestedBlock> {
@@ -177,6 +178,7 @@ fn cvt_nested_blocks_tf6(
 }
 
 #[allow(deprecated)]
+#[allow(dead_code)] // Only used by generated types that are themselves `allow(dead_code)`
 fn cvt_attributes_tf6(
     attrs: &HashMap<String, Attribute>,
 ) -> ::prost::alloc::vec::Vec<tfplugin6::schema::Attribute> {
