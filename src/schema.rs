@@ -160,8 +160,9 @@ fn cvt_nested_blocks_tf6(
             };
             let nitems = match nested_block {
                 NestedBlock::Single(_) => (1, 1),
-                NestedBlock::List(_) => (0, i64::MAX),
-                NestedBlock::Set(_) => (0, i64::MAX),
+                // 0 means no limit
+                NestedBlock::List(_) => (0, 0),
+                NestedBlock::Set(_) => (0, 0),
                 NestedBlock::Map(_) => (0, 0),
                 NestedBlock::Group(_) => (0, 0),
                 NestedBlock::Optional(_) => (0, 1),
