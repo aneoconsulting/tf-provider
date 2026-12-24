@@ -293,21 +293,15 @@ impl tf::provider_server::Provider for Arc<Server> {
                         )
                         .await
                 }
-                (false, true, true) => {
-                    let planned_private = resource
-                        .plan_destroy(
-                            &mut diags,
-                            prior_state,
-                            request.prior_private,
-                            provider_meta_state.into(),
-                        )
-                        .await;
-                    Some((
-                        Default::default(),
-                        planned_private.unwrap_or_default(),
-                        vec![],
-                    ))
-                }
+                (false, true, true) => resource
+                    .plan_destroy(
+                        &mut diags,
+                        prior_state,
+                        request.prior_private,
+                        provider_meta_state.into(),
+                    )
+                    .await
+                    .map(|planned_private| (Default::default(), planned_private, vec![])),
                 (true, false, false) => {
                     if let Some((state, private_state)) = resource
                         .plan_create(
@@ -390,17 +384,15 @@ impl tf::provider_server::Provider for Arc<Server> {
                         )
                         .await
                 }
-                (false, true, true) => {
-                    resource
-                        .destroy(
-                            &mut diags,
-                            prior_state,
-                            request.planned_private,
-                            provider_meta_state.into(),
-                        )
-                        .await;
-                    Some((Default::default(), vec![]))
-                }
+                (false, true, true) => resource
+                    .destroy(
+                        &mut diags,
+                        prior_state,
+                        request.planned_private,
+                        provider_meta_state.into(),
+                    )
+                    .await
+                    .map(|()| (Default::default(), vec![])),
                 (true, false, false) => {
                     resource
                         .create(

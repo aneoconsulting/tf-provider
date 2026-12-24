@@ -223,6 +223,8 @@ pub trait Resource: Send + Sync {
     ///
     /// The return is ignored if there is an error in diagnostics.
     /// If the return is [`None`], an ad-hoc error is added to diagnostics.
+    /// In both cases, the resource is kept in the Terraform state.
+    /// If the resource does not exist anymore, return must be [`Some`] without any error.
     async fn destroy<'a>(
         &self,
         diags: &mut Diagnostics,
@@ -463,6 +465,8 @@ pub trait DynamicResource: Send + Sync {
     ///
     /// The return is ignored if there is an error in diagnostics.
     /// If the return is [`None`], an ad-hoc error is added to diagnostics.
+    /// In both cases, the resource is kept in the Terraform state.
+    /// If the resource does not exist anymore, return must be [`Some`] without any error.
     async fn destroy(
         &self,
         diags: &mut Diagnostics,
