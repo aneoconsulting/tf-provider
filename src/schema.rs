@@ -187,7 +187,6 @@ fn cvt_attributes_tf6(
     attrs
         .iter()
         .map(|(name, attr)| {
-            let attr_type = attr.attr_type.to_string().into();
             let nested = match &attr.attr_type {
                 AttributeType::AttributeSingle(attrs) => Some((NestingMode::Single, attrs)),
                 AttributeType::AttributeList(attrs) => Some((NestingMode::List, attrs)),
@@ -205,6 +204,12 @@ fn cvt_attributes_tf6(
                     i64::MAX
                 },
             });
+            // Terraform rejects attributes that have both a type and a nested type
+            let attr_type = if nested.is_some() {
+                Default::default()
+            } else {
+                attr.attr_type.to_string().into()
+            };
             tfplugin6::schema::Attribute {
                 name: name.clone(),
                 r#type: attr_type,
@@ -544,5 +549,28 @@ impl From<&FunctionSchema> for tfplugin6::Function {
                 None => String::new(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_attributes_have_no_type() {
+        let attribute = |attr_type| Attribute {
+            attr_type,
+            ..Default::default()
+        };
+        let inner = HashMap::from([("inner".to_string(), attribute(AttributeType::String))]);
+        let converted = cvt_attributes_tf6(&HashMap::from([(
+            "outer".to_string(),
+            attribute(AttributeType::AttributeSingle(inner)),
+        )]));
+
+        assert!(converted[0].r#type.is_empty());
+        let nested = converted[0].nested_type.as_ref().unwrap();
+        assert_eq!(nested.attributes[0].r#type, b"\"string\"");
+        assert!(nested.attributes[0].nested_type.is_none());
     }
 }
