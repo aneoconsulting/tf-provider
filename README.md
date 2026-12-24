@@ -184,11 +184,13 @@ Such a subscriber must not write to the standard output, which is used to commun
 
 The library implements the version 6 of the Terraform plugin protocol:
 - resources, including import, and upgrade of the state from a previous version of the schema
+- write-only attributes (Terraform 1.11 or later, OpenTofu 1.11 or later).
+  For now, the provider must set them to null itself in the states it returns
 - data sources
 - functions (Terraform 1.8 or later)
 
 The following are not supported yet:
-- ephemeral resources and write-only attributes ([#20](https://github.com/aneoconsulting/tf-provider/issues/20))
+- ephemeral resources ([#20](https://github.com/aneoconsulting/tf-provider/issues/20))
 - moving a state between resource types
 - interrupting a running operation: it always runs until its end
 - fractional numbers in `ValueNumber` and `ValueAny` (`Value<f64>` can be used instead)
