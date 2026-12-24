@@ -16,6 +16,7 @@
 
 //! [`Server`] module
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::env;
 use std::fs::File;
@@ -72,45 +73,57 @@ pub(crate) struct Server {
 impl Server {
     pub fn new(provider_name: String, provider: Box<dyn DynamicProvider>) -> Self {
         let mut diags = Default::default();
-        let mut has_errors = false;
-        let mut set_error = || {
-            has_errors = true;
+        let has_errors = Cell::new(false);
+        let set_error = || {
+            has_errors.set(true);
             None
         };
-        let schema = provider.schema(&mut diags).or_else(&mut set_error);
-        let meta_schema = provider.meta_schema(&mut diags).or_else(&mut set_error);
+        let schema = provider.schema(&mut diags).or_else(set_error);
+        let meta_schema = provider.meta_schema(&mut diags).or_else(set_error);
         let resources = provider
             .get_resources(&mut diags)
+            .or_else(|| {
+                has_errors.set(true);
+                None
+            })
             .unwrap_or_default()
             .into_iter()
             .filter_map(|(name, resource)| {
-                let schema = resource.schema(&mut diags).or_else(&mut set_error)?;
+                let schema = resource.schema(&mut diags).or_else(set_error)?;
                 Some((format!("{}_{}", provider_name, name), (resource, schema)))
             })
             .collect();
         let data_sources = provider
             .get_data_sources(&mut diags)
+            .or_else(|| {
+                has_errors.set(true);
+                None
+            })
             .unwrap_or_default()
             .into_iter()
             .filter_map(|(name, data_source)| {
-                let schema = data_source.schema(&mut diags).or_else(&mut set_error)?;
+                let schema = data_source.schema(&mut diags).or_else(set_error)?;
                 Some((format!("{}_{}", provider_name, name), (data_source, schema)))
             })
             .collect();
         let functions = provider
             .get_functions(&mut diags)
+            .or_else(|| {
+                has_errors.set(true);
+                None
+            })
             .unwrap_or_default()
             .into_iter()
             .filter_map(|(name, function)| match function.schema(&mut diags) {
                 Some(schema) => Some((name, (function, schema))),
                 None => {
-                    has_errors = true;
+                    has_errors.set(true);
                     None
                 }
             })
             .collect();
 
-        if has_errors {
+        if has_errors.get() {
             diags.internal_error()
         }
 
