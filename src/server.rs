@@ -209,11 +209,14 @@ pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> 
 
     if let Ok(path) = env::var("PLUGIN_LOG_FILE") {
         let log_file = File::create(path)?;
-        tracing_subscriber::fmt()
+        if let Err(err) = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)
             .with_ansi(false)
             .with_writer(Mutex::new(log_file))
-            .init();
+            .try_init()
+        {
+            eprintln!("PLUGIN_LOG_FILE is ignored: {err}");
+        }
     }
 
     let tls_config = TlsConfig::new()?;
