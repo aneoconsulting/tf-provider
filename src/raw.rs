@@ -110,7 +110,7 @@ impl RawValue {
         }
     }
 
-    /// Deserialize a private state encoded by [`serialize_vec`](Self::serialize_vec)
+    /// Deserialize a private state encoded by [`serialize_private_state`](Self::serialize_private_state)
     ///
     /// # Arguments
     ///
@@ -120,7 +120,7 @@ impl RawValue {
     /// # Remarks
     ///
     /// Returns [`None`] iff there is an error reported in diagnostics
-    pub fn deserialize_vec<'a, T>(diags: &mut Diagnostics, data: &'a [u8]) -> Option<T>
+    pub fn deserialize_private_state<'a, T>(diags: &mut Diagnostics, data: &'a [u8]) -> Option<T>
     where
         T: Deserialize<'a>,
     {
@@ -149,7 +149,7 @@ impl RawValue {
     /// Use [`serialize`](Self::serialize) for the states.
     ///
     /// Returns [`None`] iff there is an error reported in diagnostics
-    pub fn serialize_vec<T>(diags: &mut Diagnostics, value: &T) -> Option<Vec<u8>>
+    pub fn serialize_private_state<T>(diags: &mut Diagnostics, value: &T) -> Option<Vec<u8>>
     where
         T: Serialize,
     {
@@ -160,6 +160,18 @@ impl RawValue {
                 None
             }
         }
+    }
+
+    /// Former name of [`serialize_private_state`](Self::serialize_private_state)
+    #[deprecated(
+        since = "0.3.0",
+        note = "use `serialize_private_state` for private states, or `serialize` for states"
+    )]
+    pub fn serialize_vec<T>(diags: &mut Diagnostics, value: &T) -> Option<Vec<u8>>
+    where
+        T: Serialize,
+    {
+        Self::serialize_private_state(diags, value)
     }
 
     /// Serialize `value` into a [`RawValue`]

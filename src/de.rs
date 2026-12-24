@@ -364,9 +364,12 @@ mod tests {
         assert_eq!(state.deserialize(&mut diags).as_ref(), Some(&host));
 
         // The encoding of the private states must not change
-        let private = RawValue::serialize_vec(&mut diags, &host).unwrap();
+        let private = RawValue::serialize_private_state(&mut diags, &host).unwrap();
         assert_eq!(private, rmp_serde::to_vec_named(&host).unwrap());
-        assert_eq!(RawValue::deserialize_vec(&mut diags, &private), Some(host));
+        assert_eq!(
+            RawValue::deserialize_private_state(&mut diags, &private),
+            Some(host)
+        );
         assert!(diags.errors.is_empty());
     }
 
