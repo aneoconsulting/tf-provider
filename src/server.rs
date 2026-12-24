@@ -48,6 +48,9 @@ use crate::{schema::Schema, Diagnostics};
 
 const CORE_PROTOCOL_VERSION: u8 = 1;
 
+/// Maximum size of the messages received from Terraform (same as terraform-plugin-go)
+const MAX_MESSAGE_SIZE: usize = 256 << 20;
+
 /// TF provider server
 pub(crate) struct Server {
     pub(crate) provider: Box<dyn DynamicProvider>,
@@ -221,7 +224,9 @@ pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> 
         .add_service(GrpcBrokerServer::new(server.clone()))
         .add_service(GrpcControllerServer::new(server.clone()))
         .add_service(GrpcStdioServer::new(server.clone()))
-        .add_service(ProviderServer::new(server.clone()))
+        .add_service(
+            ProviderServer::new(server.clone()).max_decoding_message_size(MAX_MESSAGE_SIZE),
+        )
         .serve_with_incoming_shutdown(tcp_stream, server.cancellation_token.cancelled());
 
     async fn info(endpoint: &str, der: &[u8]) -> Result<()> {
