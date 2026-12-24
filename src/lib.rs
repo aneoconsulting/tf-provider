@@ -61,7 +61,7 @@ pub use ephemeral_resource::{DynamicEphemeralResource, EphemeralResource};
 pub use function::{DynamicFunction, Function};
 pub use provider::{DynamicProvider, Provider};
 pub use raw::RawValue;
-pub use resource::{DynamicResource, Resource};
+pub use resource::{DynamicResource, MovedResource, Resource};
 pub use server::{serve, serve_dynamic};
 
 #[macro_export]
