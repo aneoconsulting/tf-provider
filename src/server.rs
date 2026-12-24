@@ -28,8 +28,10 @@ use base64::Engine;
 use futures::TryFutureExt;
 use rcgen::{BasicConstraints, IsCa};
 use time::ext::NumericalDuration;
+use tokio::net::TcpStream;
 use tokio::try_join;
 use tokio_stream::wrappers::TcpListenerStream;
+use tokio_stream::{Stream, StreamExt};
 use tokio_util::sync::CancellationToken;
 use tonic::transport::{Identity, ServerTlsConfig};
 use tower_http::trace::TraceLayer;
@@ -356,12 +358,21 @@ impl std::net::ToSocketAddrs for SockAddrIter {
     }
 }
 
-fn listen(addrs: SockAddrIter) -> Result<(TcpListenerStream, String)> {
+fn listen(addrs: SockAddrIter) -> Result<(impl Stream<Item = std::io::Result<TcpStream>>, String)> {
     let listener = std::net::TcpListener::bind(addrs)?;
     listener.set_nonblocking(true)?;
     let endpoint = listener.local_addr()?.to_string();
     let listener = tokio::net::TcpListener::from_std(listener)?;
-    Ok((TcpListenerStream::new(listener), endpoint))
+    let stream = TcpListenerStream::new(listener).map(|stream| {
+        // Nagle's algorithm, combined with the delayed acknowledgments of the client,
+        // adds about 40 ms to most calls. tonic disables it only on the listeners it binds itself.
+        stream.inspect(|stream| {
+            if let Err(err) = stream.set_nodelay(true) {
+                tracing::warn!("Could not set TCP_NODELAY: {err}");
+            }
+        })
+    });
+    Ok((stream, endpoint))
 }
 
 struct TlsConfig {
