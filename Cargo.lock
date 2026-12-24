@@ -1304,6 +1304,7 @@ dependencies = [
  "protox",
  "rand",
  "rcgen",
+ "rmp",
  "rmp-serde",
  "serde",
  "serde_bytes",

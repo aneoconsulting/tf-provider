@@ -43,6 +43,7 @@ mod resource;
 mod server;
 mod tf6provider;
 mod utils;
+mod write_only;
 
 pub mod schema;
 pub mod value;

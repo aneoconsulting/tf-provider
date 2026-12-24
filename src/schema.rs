@@ -216,16 +216,23 @@ fn cvt_attributes_tf6(
             } else {
                 attr.attr_type.to_string().into()
             };
+            let (required, optional, computed, write_only) = match attr.constraint {
+                AttributeConstraint::Computed => (false, false, true, false),
+                AttributeConstraint::Optional => (false, true, false, false),
+                AttributeConstraint::OptionalComputed => (false, true, true, false),
+                AttributeConstraint::Required => (true, false, false, false),
+                AttributeConstraint::OptionalWriteOnly => (false, true, false, true),
+                AttributeConstraint::RequiredWriteOnly => (true, false, false, true),
+            };
             tfplugin6::schema::Attribute {
                 name: name.clone(),
                 r#type: attr_type,
                 nested_type: nested,
                 description: attr.description.content.clone(),
-                required: attr.constraint == AttributeConstraint::Required,
-                optional: attr.constraint == AttributeConstraint::OptionalComputed
-                    || attr.constraint == AttributeConstraint::Optional,
-                computed: attr.constraint == AttributeConstraint::OptionalComputed
-                    || attr.constraint == AttributeConstraint::Computed,
+                required,
+                optional,
+                computed,
+                write_only,
                 sensitive: attr.sensitive,
                 description_kind: match attr.description.kind {
                     StringKind::Plain => tfplugin6::StringKind::Plain,
@@ -340,8 +347,23 @@ impl Display for AttributeType {
     }
 }
 
-/// Specify the Attribute type
+/// Specify who sets the value of the attribute: the practitioner, the provider, or both
+///
+/// # Write-only attributes
+///
+/// The value of a write-only attribute is never stored in the plan, nor in the state.
+/// They are meant for secrets, and are the only attributes that accept ephemeral values.
+///
+/// - The value is only available in the configuration of the resource:
+///   `config`, and `config_state` in the methods of [`Resource`](crate::Resource).
+///   It is null in all the other states.
+/// - The states returned by the provider do not need to be cleaned: the value is replaced by null.
+/// - Terraform cannot detect that the value has changed.
+///   The usual solution is to have another attribute, like a version, that is changed along with the value.
+/// - They are supported only in managed resources, and not within sets.
+/// - Terraform 1.11, or OpenTofu 1.11, is required to set a value.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[non_exhaustive]
 pub enum AttributeConstraint {
     /// The attribute is computed, but cannot be specified by the practitioner (output only)
     Computed,
@@ -352,6 +374,10 @@ pub enum AttributeConstraint {
     OptionalComputed,
     /// The attribute is required
     Required,
+    /// The attribute is optional, and its value is never stored
+    OptionalWriteOnly,
+    /// The attribute is required, and its value is never stored
+    RequiredWriteOnly,
 }
 
 /// Attribute
