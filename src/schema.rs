@@ -130,13 +130,13 @@ pub struct Block {
 }
 
 impl Default for Block {
-    /// Create an empty block (with a version of 1, and a description "empty")
+    /// Create an empty block (with a version of 1, and an empty description)
     fn default() -> Block {
         Block {
             version: 1,
             attributes: Default::default(),
             blocks: Default::default(),
-            description: "empty".into(),
+            description: "".into(),
             deprecated: false,
         }
     }
@@ -366,7 +366,7 @@ impl Default for Attribute {
     fn default() -> Self {
         Self {
             attr_type: AttributeType::Any,
-            description: "empty".into(),
+            description: "".into(),
             constraint: AttributeConstraint::OptionalComputed,
             sensitive: false,
             deprecated: false,

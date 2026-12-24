@@ -34,7 +34,7 @@ tonic = { version = "0.14", features = ["tls-ring", "transport"] }
 tonic-prost = { version = "0.14", features = [] }
 tower-http = { version = "0.6", features = ["trace"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["fmt", "json", "std"] }
+tracing-subscriber = { version = "0.3", features = ["fmt", "std"] }
 
 [build-dependencies]
 tonic-prost-build = "0.14"

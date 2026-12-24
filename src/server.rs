@@ -243,7 +243,8 @@ pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> 
     let (tcp_stream, endpoint) = listen(addrs)?;
 
     if let Ok(path) = env::var("PLUGIN_LOG_FILE") {
-        let log_file = File::create(path)?;
+        // Terraform starts the provider several times per command: keep the previous logs
+        let log_file = File::options().create(true).append(true).open(path)?;
         if let Err(err) = tracing_subscriber::fmt()
             .with_max_level(tracing::Level::TRACE)
             .with_ansi(false)

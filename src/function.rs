@@ -58,6 +58,9 @@ pub trait Function: Send + Sync {
     ///
     /// The return is ignored if there is an error in diagnostics.
     /// If the return is [`None`], an ad-hoc error is added to diagnostics.
+    ///
+    /// The protocol cannot carry warnings for functions:
+    /// a warning in diagnostics makes the call fail, even if there is no error.
     async fn call<'a>(
         &self,
         diags: &mut Diagnostics,
@@ -93,6 +96,9 @@ pub trait DynamicFunction: Send + Sync {
     ///
     /// The return is ignored if there is an error in diagnostics.
     /// If the return is [`None`], an ad-hoc error is added to diagnostics.
+    ///
+    /// The protocol cannot carry warnings for functions:
+    /// a warning in diagnostics makes the call fail, even if there is no error.
     async fn call<'a>(&self, diags: &mut Diagnostics, params: Vec<RawValue>) -> Option<RawValue>;
 }
 
