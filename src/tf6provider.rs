@@ -204,15 +204,14 @@ impl tf::provider_server::Provider for Arc<Server> {
         let request = request.into_inner();
         let mut diags = Diagnostics::default();
 
-        if let Some(config) = request.config {
-            if self
+        if let Some(config) = request.config
+            && self
                 .provider
                 .configure(&mut diags, request.terraform_version, config.into())
                 .await
                 .is_none()
-            {
-                diags.internal_error();
-            }
+        {
+            diags.internal_error();
         }
 
         Ok(tonic::Response::new(tf::configure_provider::Response {

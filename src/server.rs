@@ -23,7 +23,7 @@ use std::fs::File;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use base64::Engine;
 use futures::TryFutureExt;
 use rcgen::{BasicConstraints, IsCa};
@@ -47,7 +47,7 @@ use crate::data_source::DynamicDataSource;
 use crate::plugin::GrpcIo;
 use crate::provider::DynamicProvider;
 use crate::resource::DynamicResource;
-use crate::{schema::Schema, Diagnostics};
+use crate::{Diagnostics, schema::Schema};
 
 const CORE_PROTOCOL_VERSION: u8 = 1;
 
@@ -434,7 +434,7 @@ impl TlsConfig {
     }
 
     fn builder(&self) -> Result<tonic::transport::server::Server> {
-        if let Some(ref tls_config) = &self.server {
+        if let Some(tls_config) = &self.server {
             Ok(tonic::transport::server::Server::builder().tls_config(tls_config.clone())?)
         } else {
             Ok(tonic::transport::server::Server::builder())
