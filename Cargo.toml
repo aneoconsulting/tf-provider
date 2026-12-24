@@ -38,6 +38,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "std"] }
 
 [build-dependencies]
+protox = "0.10"
 tonic-prost-build = "0.14"
 
 [dev-dependencies]

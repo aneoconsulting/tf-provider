@@ -25,7 +25,7 @@ use tonic::{Request, Response, Status};
 
 use crate::server::Server;
 
-#[allow(clippy::double_must_use)] // Generated code
+#[allow(clippy::all)] // Generated code
 mod proto {
     tonic::include_proto!("plugin");
 }
