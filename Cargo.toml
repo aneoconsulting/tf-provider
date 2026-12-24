@@ -7,6 +7,7 @@ license = "Apache-2.0"
 name = "tf-provider"
 readme = "README.md"
 repository = "https://github.com/aneoconsulting/tf-provider"
+rust-version = "1.88"
 version = "0.2.2"
 
 [profile.release]
@@ -37,6 +38,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "std"] }
 
 [build-dependencies]
+protox = "0.10"
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
