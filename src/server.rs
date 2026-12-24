@@ -169,6 +169,11 @@ impl Server {
 ///
 /// It is not safe to cancel the output future
 ///
+/// # Signals
+///
+/// Interrupts (Ctrl-C) are ignored from the first call, and until the end of the process.
+/// Terraform receives them as well, and is responsible for stopping the provider.
+///
 /// # See Also
 ///
 /// [`serve_dynamic`]
@@ -185,6 +190,11 @@ pub async fn serve<U: ToString, V: DynamicProvider>(name: U, provider: V) -> Res
 /// # Cancel Safety
 ///
 /// It is not safe to cancel the output future
+///
+/// # Signals
+///
+/// Interrupts (Ctrl-C) are ignored from the first call, and until the end of the process.
+/// Terraform receives them as well, and is responsible for stopping the provider.
 ///
 /// # See Also
 ///
@@ -224,12 +234,31 @@ pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> 
         Ok(())
     }
 
-    try_join!(
-        serve.map_err(|e| anyhow!(e)),
-        info(&endpoint, tls_config.cert.as_slice()),
-    )?;
+    let serve = async {
+        try_join!(
+            serve.map_err(|e| anyhow!(e)),
+            info(&endpoint, tls_config.cert.as_slice()),
+        )
+    };
 
-    Ok(())
+    tokio::select! {
+        // Interrupts must be ignored before the handshake is sent to Terraform
+        biased;
+        result = ignore_interrupts() => result,
+        result = serve => result.map(|_| ()),
+    }
+}
+
+/// Ignore all the interrupts (Ctrl-C), only return if they cannot be caught
+///
+/// Upon Ctrl-C, the terminal interrupts both Terraform and the provider.
+/// Terraform is responsible for stopping the provider gracefully,
+/// so the provider must stay alive to finish the requests in flight.
+async fn ignore_interrupts() -> Result<()> {
+    loop {
+        tokio::signal::ctrl_c().await?;
+        tracing::debug!("Interrupt ignored");
+    }
 }
 
 #[derive(Copy, Clone)]
