@@ -56,11 +56,13 @@ impl tf::provider_server::Provider for Arc<Server> {
                 plan_destroy: true,
                 get_provider_schema_optional: false,
                 move_resource_state: false,
+                ..Default::default()
             }),
             diagnostics: self.init_diags.clone().into(),
             data_sources,
             resources,
             functions,
+            ..Default::default()
         }))
     }
     async fn get_provider_schema(
@@ -95,8 +97,10 @@ impl tf::provider_server::Provider for Arc<Server> {
                 plan_destroy: true,
                 get_provider_schema_optional: false,
                 move_resource_state: false,
+                ..Default::default()
             }),
             functions,
+            ..Default::default()
         }))
     }
     async fn validate_provider_config(
@@ -251,6 +255,7 @@ impl tf::provider_server::Provider for Arc<Server> {
             new_state: state.map(Into::into),
             diagnostics: diags.into(),
             private: private_state.unwrap_or_default(),
+            ..Default::default()
         }))
     }
     async fn plan_resource_change(
@@ -342,6 +347,7 @@ impl tf::provider_server::Provider for Arc<Server> {
             planned_private: private_state.unwrap_or_default(),
             diagnostics: diags.into(),
             legacy_type_system: false,
+            ..Default::default()
         }))
     }
     async fn apply_resource_change(
@@ -421,6 +427,7 @@ impl tf::provider_server::Provider for Arc<Server> {
             private: private_state.unwrap_or_default(),
             diagnostics: diags.into(),
             legacy_type_system: false,
+            ..Default::default()
         }))
     }
     async fn import_resource_state(
@@ -441,12 +448,14 @@ impl tf::provider_server::Provider for Arc<Server> {
                 type_name: request.type_name,
                 state: Some(state.into()),
                 private: private_state,
+                ..Default::default()
             },
         );
 
         Ok(tonic::Response::new(tf::import_resource_state::Response {
             imported_resources: imported.into_iter().collect(),
             diagnostics: diags.into(),
+            ..Default::default()
         }))
     }
 
@@ -461,6 +470,7 @@ impl tf::provider_server::Provider for Arc<Server> {
             diagnostics: diags.into(),
             target_private: vec![],
             target_state: None,
+            ..Default::default()
         }))
     }
     async fn read_data_source(
@@ -486,6 +496,7 @@ impl tf::provider_server::Provider for Arc<Server> {
         Ok(tonic::Response::new(tf::read_data_source::Response {
             state: state.map(Into::into),
             diagnostics: diags.into(),
+            ..Default::default()
         }))
     }
     async fn get_functions(

@@ -1300,6 +1300,7 @@ dependencies = [
  "base64 0.23.1",
  "futures",
  "prost",
+ "prost-types",
  "protox",
  "rand",
  "rcgen",
