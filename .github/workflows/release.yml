@@ -47,15 +47,25 @@ jobs:
         run: |
           cargo publish
 
+  # Remove the tag of a release that failed its checks, so that it can be created again.
+  # If only the publication fails, the tag is kept: re-run the failed job.
   failure:
-    needs: [check-version, test, publish]
+    needs: [check-version, test]
     if: cancelled() || failure()
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
       - name: Remove tag
         run: |
-          git push --delete origin "$TAG"
+          set -ex
+          # Never remove the tag of a published version, eg: when an old release is re-run
+          curl -sSf --max-time 30 --retry 3 -o index.json https://index.crates.io/tf/-p/tf-provider
+          jq -r .vers index.json > published.txt
+          if grep -qxF "${TAG#v}" published.txt; then
+            echo "$TAG is already published: keep the tag"
+          else
+            git push --delete origin "$TAG"
+          fi
