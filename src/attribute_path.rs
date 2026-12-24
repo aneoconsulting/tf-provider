@@ -31,6 +31,7 @@ use crate::tfplugin6;
 /// ```
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct AttributePath {
+    /// Steps to follow from the root to reach the attribute
     pub steps: Vec<AttributePathStep>,
 }
 

@@ -14,12 +14,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Terraform provider library
+#![doc = include_str!("../README.md")]
 //!
-//! It enables to write your own TF provider that is supported by both Terraform and OpenTofu.
+//! # Overview
 //!
 //! Implementing a provider consists in implementing the [`Resource`], [`DataSource`], and/or [`Function`] traits,
 //! and implementing the [`Provider`] trait that references the resources, data sources and functions.
+//! The provider is then started with [`serve`].
+//!
+//! - [`schema`] describes the attributes and blocks to Terraform.
+//! - [`value`] has the types to store the values of those attributes, that can be null or unknown.
+//! - [`Diagnostics`] reports errors and warnings to the user.
+//!
+//! The traits [`DynamicResource`], [`DynamicDataSource`], [`DynamicFunction`], and [`DynamicProvider`]
+//! are the counterparts without automatic conversion: they work directly with [`RawValue`].
+//! They are implemented automatically from the previous ones.
+
+#![warn(missing_docs)]
 
 mod attribute_path;
 mod data_source;

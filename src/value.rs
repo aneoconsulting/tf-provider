@@ -14,7 +14,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! [`Value`] module
+//! Types to store Terraform values
+//!
+//! Any value sent by Terraform can be null or unknown, hence the wrapper [`Value`].
+//! The aliases [`ValueString`], [`ValueNumber`], [`ValueBool`], [`ValueList`], [`ValueSet`], and [`ValueMap`]
+//! cover the usual types of attributes, and [`ValueAny`] stores values whose type is not known in advance.
 
 use std::{
     borrow::Cow,
@@ -36,7 +40,7 @@ use crate::utils::serde_unknown;
 /// - [`Value::Null`] is equivalent to [`Option::None`],
 /// - [`Value::Unknown`] has no option counterpart and represent a value that is currently unknown, but will be known later on.
 ///
-/// [`Value::Unknown`] is *not* a [`Future`](std::future::Future), but merely a tag.
+/// [`Value::Unknown`] is *not* a [`Future`], but merely a tag.
 #[derive(Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value<T> {
@@ -50,16 +54,24 @@ pub enum Value<T> {
     Unknown,
 }
 
+/// Value whose type is not known in advance
 #[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ValueAny {
+    /// String
     String(String),
+    /// Integer (fractional numbers are not supported)
     Number(i64),
+    /// Boolean
     Bool(bool),
+    /// List, set, or tuple
     List(Vec<ValueAny>),
+    /// Map, or object
     Map(BTreeMap<String, ValueAny>),
+    /// No value is present
     #[default]
     Null,
+    /// Value is unknown
     #[serde(with = "serde_unknown")]
     Unknown,
 }
@@ -81,12 +93,21 @@ impl ValueAny {
 )]
 pub struct StructEmpty {}
 
+/// Value without any field, eg: for a provider without configuration
 pub type ValueEmpty = Value<StructEmpty>;
+/// String that can be null or unknown
 pub type ValueString<'a> = Value<Cow<'a, str>>;
+/// Integer that can be null or unknown
+///
+/// For fractional numbers, use `Value<f64>` instead.
 pub type ValueNumber = Value<i64>;
+/// Boolean that can be null or unknown
 pub type ValueBool = Value<bool>;
+/// List that can be null or unknown
 pub type ValueList<T> = Value<Vec<T>>;
+/// Set that can be null or unknown
 pub type ValueSet<T> = Value<BTreeSet<T>>;
+/// Map that can be null or unknown
 pub type ValueMap<'a, T> = Value<BTreeMap<Cow<'a, str>, T>>;
 
 /// Serde codec to encode a nullable as a vec that has either zero or one element
@@ -1485,6 +1506,7 @@ impl<A> DoubleEndedIterator for Item<A> {
 impl<A> ExactSizeIterator for Item<A> {}
 impl<A> FusedIterator for Item<A> {}
 
+/// Iterator over a reference to the [`Value::Value`] variant
 #[derive(Debug)]
 pub struct Iter<'a, A: 'a> {
     inner: Item<&'a A>,
@@ -1523,6 +1545,7 @@ impl<A> Clone for Iter<'_, A> {
     }
 }
 
+/// Iterator over a mutable reference to the [`Value::Value`] variant
 #[derive(Debug)]
 pub struct IterMut<'a, A: 'a> {
     inner: Item<&'a mut A>,
@@ -1552,6 +1575,7 @@ impl<A> ExactSizeIterator for IterMut<'_, A> {}
 
 impl<A> FusedIterator for IterMut<'_, A> {}
 
+/// Iterator over the content of the [`Value::Value`] variant
 pub struct IntoIter<A> {
     inner: Item<A>,
 }
