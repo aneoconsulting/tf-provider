@@ -187,10 +187,10 @@ The library implements the version 6 of the Terraform plugin protocol:
 - write-only attributes (Terraform 1.11 or later, OpenTofu 1.11 or later).
   For now, the provider must set them to null itself in the states it returns
 - data sources
+- ephemeral resources (Terraform 1.10 or later, OpenTofu 1.11 or later)
 - functions (Terraform 1.8 or later)
 
 The following are not supported yet:
-- ephemeral resources ([#20](https://github.com/aneoconsulting/tf-provider/issues/20))
 - moving a state between resource types
 - interrupting a running operation: it always runs until its end
 - fractional numbers in `ValueNumber` and `ValueAny` (`Value<f64>` can be used instead)

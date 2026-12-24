@@ -18,15 +18,16 @@
 //!
 //! # Overview
 //!
-//! Implementing a provider consists in implementing the [`Resource`], [`DataSource`], and/or [`Function`] traits,
-//! and implementing the [`Provider`] trait that references the resources, data sources and functions.
+//! Implementing a provider consists in implementing the [`Resource`], [`DataSource`],
+//! [`EphemeralResource`], and/or [`Function`] traits, and implementing the [`Provider`] trait that references them.
 //! The provider is then started with [`serve`].
 //!
 //! - [`schema`] describes the attributes and blocks to Terraform.
 //! - [`value`] has the types to store the values of those attributes, that can be null or unknown.
 //! - [`Diagnostics`] reports errors and warnings to the user.
 //!
-//! The traits [`DynamicResource`], [`DynamicDataSource`], [`DynamicFunction`], and [`DynamicProvider`]
+//! The traits [`DynamicResource`], [`DynamicDataSource`], [`DynamicEphemeralResource`],
+//! [`DynamicFunction`], and [`DynamicProvider`]
 //! are the counterparts without automatic conversion: they work directly with [`RawValue`].
 //! They are implemented automatically from the previous ones.
 
@@ -35,6 +36,7 @@
 mod attribute_path;
 mod data_source;
 mod diagnostics;
+mod ephemeral_resource;
 mod function;
 mod plugin;
 mod provider;
@@ -55,6 +57,7 @@ mod tfplugin6 {
 pub use attribute_path::{AttributePath, AttributePathStep};
 pub use data_source::{DataSource, DynamicDataSource};
 pub use diagnostics::{Diagnostic, Diagnostics};
+pub use ephemeral_resource::{DynamicEphemeralResource, EphemeralResource};
 pub use function::{DynamicFunction, Function};
 pub use provider::{DynamicProvider, Provider};
 pub use raw::RawValue;
