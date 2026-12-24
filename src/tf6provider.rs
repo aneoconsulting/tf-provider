@@ -46,6 +46,13 @@ impl tf::provider_server::Provider for Arc<Server> {
                 type_name: name.clone(),
             })
             .collect();
+        let ephemeral_resources = self
+            .ephemeral_resources
+            .keys()
+            .map(|name| tf::get_metadata::EphemeralMetadata {
+                type_name: name.clone(),
+            })
+            .collect();
         let functions = self
             .functions
             .keys()
@@ -61,6 +68,7 @@ impl tf::provider_server::Provider for Arc<Server> {
             diagnostics: self.init_diags.clone().into(),
             data_sources,
             resources,
+            ephemeral_resources,
             functions,
             ..Default::default()
         }))
@@ -81,6 +89,11 @@ impl tf::provider_server::Provider for Arc<Server> {
             .iter()
             .map(|(name, (_, schema))| (name.clone(), schema.into()))
             .collect();
+        let ephemeral_resources = self
+            .ephemeral_resources
+            .iter()
+            .map(|(name, (_, schema))| (name.clone(), schema.into()))
+            .collect();
         let functions = self
             .functions
             .iter()
@@ -91,6 +104,7 @@ impl tf::provider_server::Provider for Arc<Server> {
             provider: schema,
             resource_schemas: resources,
             data_source_schemas: data_sources,
+            ephemeral_resource_schemas: ephemeral_resources,
             diagnostics: self.init_diags.clone().into(),
             provider_meta: meta_schema,
             server_capabilities: Some(tf::ServerCapabilities {
@@ -498,6 +512,108 @@ impl tf::provider_server::Provider for Arc<Server> {
             diagnostics: diags.into(),
             ..Default::default()
         }))
+    }
+    async fn validate_ephemeral_resource_config(
+        &self,
+        request: tonic::Request<tf::validate_ephemeral_resource_config::Request>,
+    ) -> Result<tonic::Response<tf::validate_ephemeral_resource_config::Response>, tonic::Status>
+    {
+        let request = request.into_inner();
+        let mut diags = Diagnostics::default();
+
+        _ = if let (Some(resource), Some(config)) = (
+            self.get_ephemeral_resource(&mut diags, &request.type_name),
+            request.config,
+        ) {
+            resource.validate(&mut diags, config.into()).await
+        } else {
+            None
+        }
+        .collect_diagnostics(&mut diags);
+
+        Ok(tonic::Response::new(
+            tf::validate_ephemeral_resource_config::Response {
+                diagnostics: diags.into(),
+            },
+        ))
+    }
+    async fn open_ephemeral_resource(
+        &self,
+        request: tonic::Request<tf::open_ephemeral_resource::Request>,
+    ) -> Result<tonic::Response<tf::open_ephemeral_resource::Response>, tonic::Status> {
+        let request = request.into_inner();
+        let mut diags = Diagnostics::default();
+
+        let (state, private_state, renew_at) = if let (Some(resource), Some(config)) = (
+            self.get_ephemeral_resource(&mut diags, &request.type_name),
+            request.config,
+        ) {
+            resource.open(&mut diags, config.into()).await
+        } else {
+            None
+        }
+        .collect_diagnostics(&mut diags)
+        .map_or((None, None, None), |(state, private_state, renew_at)| {
+            (Some(state.into()), Some(private_state), renew_at)
+        });
+
+        Ok(tonic::Response::new(
+            tf::open_ephemeral_resource::Response {
+                result: state,
+                private: private_state,
+                renew_at: renew_at.map(Into::into),
+                diagnostics: diags.into(),
+                ..Default::default()
+            },
+        ))
+    }
+    async fn renew_ephemeral_resource(
+        &self,
+        request: tonic::Request<tf::renew_ephemeral_resource::Request>,
+    ) -> Result<tonic::Response<tf::renew_ephemeral_resource::Response>, tonic::Status> {
+        let request = request.into_inner();
+        let mut diags = Diagnostics::default();
+        let request_private = request.private.unwrap_or_default();
+
+        let (private_state, renew_at) =
+            match self.get_ephemeral_resource(&mut diags, &request.type_name) {
+                Some(resource) => resource.renew(&mut diags, request_private.clone()).await,
+                None => None,
+            }
+            .collect_diagnostics(&mut diags)
+            // If the renewal fails, OpenTofu closes the resource with the private state returned here
+            .unwrap_or((request_private, None));
+
+        Ok(tonic::Response::new(
+            tf::renew_ephemeral_resource::Response {
+                private: Some(private_state),
+                renew_at: renew_at.map(Into::into),
+                diagnostics: diags.into(),
+            },
+        ))
+    }
+    async fn close_ephemeral_resource(
+        &self,
+        request: tonic::Request<tf::close_ephemeral_resource::Request>,
+    ) -> Result<tonic::Response<tf::close_ephemeral_resource::Response>, tonic::Status> {
+        let request = request.into_inner();
+        let mut diags = Diagnostics::default();
+
+        _ = match self.get_ephemeral_resource(&mut diags, &request.type_name) {
+            Some(resource) => {
+                resource
+                    .close(&mut diags, request.private.unwrap_or_default())
+                    .await
+            }
+            None => None,
+        }
+        .collect_diagnostics(&mut diags);
+
+        Ok(tonic::Response::new(
+            tf::close_ephemeral_resource::Response {
+                diagnostics: diags.into(),
+            },
+        ))
     }
     async fn get_functions(
         &self,
