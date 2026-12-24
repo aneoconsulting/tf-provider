@@ -109,6 +109,13 @@ impl<T: Function> DynamicFunction for T {
             index: 0,
         };
         match Deserialize::deserialize(&mut decoder) {
+            Ok(_) if !decoder.params.is_empty() => {
+                diags.function_error(
+                    decoder.index as i64,
+                    "Provider Bug: Argument is not read by the function",
+                );
+                None
+            }
             Ok(params) => {
                 let value = <T as Function>::call(self, diags, params).await?;
                 RawValue::serialize(diags, &value)
@@ -211,13 +218,19 @@ impl<'de> de::Deserializer<'de> for &mut Decoder<'de> {
     deserialize!(deserialize_bytes);
     deserialize!(deserialize_byte_buf);
     deserialize!(deserialize_option);
-    deserialize!(deserialize_unit);
 
     fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: de::Visitor<'de>,
     {
         visitor.visit_seq(self)
+    }
+
+    fn deserialize_unit<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: de::Visitor<'de>,
+    {
+        visitor.visit_unit()
     }
 
     fn deserialize_unit_struct<V>(
@@ -351,5 +364,52 @@ impl<'de> de::SeqAccess<'de> for Decoder<'de> {
 
     fn size_hint(&self) -> Option<usize> {
         Some(self.params.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode<'a, T: Deserialize<'a>>(params: &'a [RawValue]) -> (Result<T, DecoderError>, usize) {
+        let mut decoder = Decoder { params, index: 0 };
+        let result = T::deserialize(&mut decoder);
+        (result, decoder.params.len())
+    }
+
+    #[test]
+    fn decode_unit() {
+        let (result, remaining) = decode::<()>(&[]);
+        assert!(result.is_ok());
+        assert_eq!(remaining, 0);
+    }
+
+    struct First;
+
+    #[async_trait]
+    impl Function for First {
+        type Input<'a> = (i64,);
+        type Output<'a> = i64;
+
+        fn schema(&self, _diags: &mut Diagnostics) -> Option<FunctionSchema> {
+            Some(Default::default())
+        }
+        async fn call<'a>(&self, _diags: &mut Diagnostics, params: (i64,)) -> Option<i64> {
+            Some(params.0)
+        }
+    }
+
+    #[test]
+    fn extra_arguments_are_rejected() {
+        let call = |params: Vec<RawValue>| {
+            let mut diags = Diagnostics::default();
+            let result =
+                futures::executor::block_on(DynamicFunction::call(&First, &mut diags, params));
+            (result, diags.errors.len())
+        };
+        let arg = |n| RawValue::MessagePack(vec![n]);
+
+        assert_eq!(call(vec![arg(1)]), (Some(arg(1)), 0));
+        assert_eq!(call(vec![arg(1), arg(2)]), (None, 1));
     }
 }
