@@ -95,13 +95,19 @@ pub mod serde_as_vec {
     use serde::{de::Error, ser::SerializeSeq, Deserialize, Serialize};
 
     use super::Value;
+    use crate::utils::serde_unknown;
 
     /// Serialize a nullable Value into a Vec of Values with 0 or 1 element
+    ///
+    /// An unknown Value is serialized as an unknown Vec
     pub fn serialize<T, S>(value: &Value<T>, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
         T: Serialize,
     {
+        if value.is_unknown() {
+            return serde_unknown::serialize(serializer);
+        }
         let mut seq = serializer.serialize_seq(Some(value.is_value() as usize))?;
         if let Value::Value(value) = value {
             seq.serialize_element(value)?;
@@ -110,12 +116,18 @@ pub mod serde_as_vec {
     }
 
     /// Deserialize a Vec of values into a single, nullable, Value
+    ///
+    /// A null Vec is deserialized as a null Value, and an unknown Vec as an unknown Value
     pub fn deserialize<'de, T, D>(deserializer: D) -> Result<Value<T>, D::Error>
     where
         D: serde::Deserializer<'de>,
         T: Deserialize<'de>,
     {
-        let vec: Vec<Value<T>> = Deserialize::deserialize(deserializer)?;
+        let vec: Vec<Value<T>> = match Deserialize::deserialize(deserializer)? {
+            Value::Value(vec) => vec,
+            Value::Null => return Ok(Value::Null),
+            Value::Unknown => return Ok(Value::Unknown),
+        };
         let mut iter = vec.into_iter();
         if let Some(value) = iter.next() {
             if iter.next().is_none() {
@@ -1567,3 +1579,33 @@ impl<A> DoubleEndedIterator for IntoIter<A> {
 impl<A> ExactSizeIterator for IntoIter<A> {}
 
 impl<A> FusedIterator for IntoIter<A> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Wrapper(#[serde(with = "serde_as_vec")] Value<i64>);
+
+    fn check(value: Value<i64>, encoded: Value<Vec<i64>>) {
+        let encoded = rmp_serde::to_vec_named(&encoded).unwrap();
+        assert_eq!(rmp_serde::to_vec_named(&Wrapper(value)).unwrap(), encoded);
+        assert_eq!(
+            rmp_serde::from_slice::<Wrapper>(&encoded).unwrap(),
+            Wrapper(value)
+        );
+    }
+
+    #[test]
+    fn as_vec_round_trip() {
+        check(Value::Value(1), Value::Value(vec![1]));
+        check(Value::Null, Value::Value(vec![]));
+        check(Value::Unknown, Value::Unknown);
+    }
+
+    #[test]
+    fn as_vec_from_null() {
+        let wrapper: Wrapper = rmp_serde::from_slice(&[0xc0]).unwrap();
+        assert_eq!(wrapper, Wrapper(Value::Null));
+    }
+}
