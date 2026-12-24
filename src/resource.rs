@@ -47,7 +47,7 @@ pub struct MovedResource {
     /// Private state of the resource
     ///
     /// Its format depends on the provider of the resource.
-    /// If the provider uses this library, it can be deserialized with [`RawValue::MessagePack`].
+    /// If the provider uses this library, it can be deserialized with [`RawValue::deserialize_vec`].
     pub private_state: Vec<u8>,
 }
 
@@ -665,10 +665,9 @@ impl<T: Resource> DynamicResource for T {
         private_state: Vec<u8>,
         provider_meta_state: RawValue,
     ) -> Option<(RawValue, Vec<u8>)> {
-        let private_state = RawValue::MessagePack(private_state);
         let (state, private_state, provider_meta_state) = (
             state.deserialize(diags),
-            private_state.deserialize(diags),
+            RawValue::deserialize_vec(diags, &private_state),
             provider_meta_state.deserialize(diags),
         )
             .factor()?;
@@ -722,13 +721,12 @@ impl<T: Resource> DynamicResource for T {
         prior_private_state: Vec<u8>,
         provider_meta_state: RawValue,
     ) -> Option<(RawValue, Vec<u8>, Vec<AttributePath>)> {
-        let prior_private_state = RawValue::MessagePack(prior_private_state);
         let (prior_state, proposed_state, config_state, prior_private_state, provider_meta_state) =
             (
                 prior_state.deserialize(diags),
                 proposed_state.deserialize(diags),
                 config_state.deserialize(diags),
-                prior_private_state.deserialize(diags),
+                RawValue::deserialize_vec(diags, &prior_private_state),
                 provider_meta_state.deserialize(diags),
             )
                 .factor()?;
@@ -759,10 +757,9 @@ impl<T: Resource> DynamicResource for T {
         prior_private_state: Vec<u8>,
         provider_meta_state: RawValue,
     ) -> Option<Vec<u8>> {
-        let prior_private_state = RawValue::MessagePack(prior_private_state);
         let (prior_state, prior_private_state, provider_meta_state) = (
             prior_state.deserialize(diags),
-            prior_private_state.deserialize(diags),
+            RawValue::deserialize_vec(diags, &prior_private_state),
             provider_meta_state.deserialize(diags),
         )
             .factor()?;
@@ -787,11 +784,11 @@ impl<T: Resource> DynamicResource for T {
         planned_private_state: Vec<u8>,
         provider_meta_state: RawValue,
     ) -> Option<(RawValue, Vec<u8>)> {
-        let raw_private_state = RawValue::MessagePack(planned_private_state);
+        let raw_private_state = planned_private_state;
         let (planned_state, config_state, planned_private_state, provider_meta_state) = (
             planned_state.deserialize(diags),
             config_state.deserialize(diags),
-            raw_private_state.deserialize(diags),
+            RawValue::deserialize_vec(diags, &raw_private_state),
             provider_meta_state.deserialize(diags),
         )
             .factor()?;
@@ -816,13 +813,13 @@ impl<T: Resource> DynamicResource for T {
         planned_private_state: Vec<u8>,
         provider_meta_state: RawValue,
     ) -> Option<(RawValue, Vec<u8>)> {
-        let raw_private_state = RawValue::MessagePack(planned_private_state);
+        let raw_private_state = planned_private_state;
         let (prior_state, planned_state, config_state, planned_private_state, provider_meta_state) =
             (
                 prior_state.deserialize(diags),
                 planned_state.deserialize(diags),
                 config_state.deserialize(diags),
-                raw_private_state.deserialize(diags),
+                RawValue::deserialize_vec(diags, &raw_private_state),
                 provider_meta_state.deserialize(diags),
             )
                 .factor()?;
@@ -846,10 +843,9 @@ impl<T: Resource> DynamicResource for T {
         planned_private_state: Vec<u8>,
         provider_meta_state: RawValue,
     ) -> Option<()> {
-        let planned_private_state = RawValue::MessagePack(planned_private_state);
         let (prior_state, planned_private_state, provider_meta_state) = (
             prior_state.deserialize(diags),
-            planned_private_state.deserialize(diags),
+            RawValue::deserialize_vec(diags, &planned_private_state),
             provider_meta_state.deserialize(diags),
         )
             .factor()?;
@@ -905,13 +901,11 @@ fn serialize_applied<S: Serialize, P: Serialize>(
     diags: &mut Diagnostics,
     state: &S,
     private_state: &P,
-    planned_private_state: &RawValue,
+    planned_private_state: &[u8],
 ) -> Option<(RawValue, Vec<u8>)> {
     let private_state = RawValue::serialize_vec(diags, private_state);
     let state = RawValue::serialize(diags, state)?;
-    let private_state = private_state.unwrap_or_else(|| match planned_private_state {
-        RawValue::MessagePack(bytes) | RawValue::Json(bytes) => bytes.clone(),
-    });
+    let private_state = private_state.unwrap_or_else(|| planned_private_state.to_vec());
     Some((state, private_state))
 }
 
@@ -952,7 +946,7 @@ mod tests {
 
     #[test]
     fn applied_state_is_kept_without_private_state() {
-        let planned = RawValue::MessagePack(vec![42]);
+        let planned = vec![42];
 
         let mut diags = Diagnostics::default();
         let (state, private) = serialize_applied(&mut diags, &1, &NotSerializable, &planned)

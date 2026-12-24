@@ -82,7 +82,9 @@ impl RawValue {
                 } else {
                     mp.as_slice()
                 };
-                let mut deserializer = rmp_serde::Deserializer::from_read_ref(slice);
+                // Terraform uses the same representation as in JSON
+                let mut deserializer =
+                    rmp_serde::Deserializer::from_read_ref(slice).with_human_readable();
                 serde_path_to_error::deserialize(&mut deserializer)
                     .map_err(|err| report(diags, err.path(), err.inner()))
                     .ok()
@@ -108,7 +110,32 @@ impl RawValue {
         }
     }
 
-    /// Serialize `value` into a Message Pack encoded [`Vec<u8>`]
+    /// Deserialize a private state encoded by [`serialize_vec`](Self::serialize_vec)
+    ///
+    /// # Arguments
+    ///
+    /// * `diags` - diagnostics where deserialization errors and warnings are reported
+    /// * `data` - encoded private state
+    ///
+    /// # Remarks
+    ///
+    /// Returns [`None`] iff there is an error reported in diagnostics
+    pub fn deserialize_vec<'a, T>(diags: &mut Diagnostics, data: &'a [u8]) -> Option<T>
+    where
+        T: Deserialize<'a>,
+    {
+        let slice = if data.is_empty() {
+            &NULL_MESSAGE_PACK
+        } else {
+            data
+        };
+        let mut deserializer = rmp_serde::Deserializer::from_read_ref(slice);
+        serde_path_to_error::deserialize(&mut deserializer)
+            .map_err(|err| report(diags, err.path(), err.inner()))
+            .ok()
+    }
+
+    /// Serialize a private state into a Message Pack encoded [`Vec<u8>`]
     ///
     /// # Arguments
     ///
@@ -116,6 +143,10 @@ impl RawValue {
     /// * `value` - object to encode
     ///
     /// # Remarks
+    ///
+    /// Types that have both a text and a binary representation, like [`IpAddr`](std::net::IpAddr),
+    /// use the binary one, which is not supported by Terraform in a state.
+    /// Use [`serialize`](Self::serialize) for the states.
     ///
     /// Returns [`None`] iff there is an error reported in diagnostics
     pub fn serialize_vec<T>(diags: &mut Diagnostics, value: &T) -> Option<Vec<u8>>
@@ -145,7 +176,18 @@ impl RawValue {
     where
         T: Serialize,
     {
-        Some(Self::MessagePack(Self::serialize_vec(diags, value)?))
+        let mut data = Vec::new();
+        // Terraform expects the same representation as in JSON
+        let mut serializer = rmp_serde::Serializer::new(&mut data)
+            .with_struct_map()
+            .with_human_readable();
+        match value.serialize(&mut serializer) {
+            Ok(()) => Some(Self::MessagePack(data)),
+            Err(err) => {
+                diags.root_error_short(err.to_string());
+                None
+            }
+        }
     }
 }
 

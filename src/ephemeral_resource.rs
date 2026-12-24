@@ -242,15 +242,13 @@ impl<T: EphemeralResource> DynamicEphemeralResource for T {
         diags: &mut Diagnostics,
         private_state: Vec<u8>,
     ) -> Option<(Vec<u8>, Option<SystemTime>)> {
-        let private_state = RawValue::MessagePack(private_state);
-        let private_state = private_state.deserialize(diags)?;
+        let private_state = RawValue::deserialize_vec(diags, &private_state)?;
         let (private_state, renew_at) =
             <T as EphemeralResource>::renew(self, diags, private_state).await?;
         Some((RawValue::serialize_vec(diags, &private_state)?, renew_at))
     }
     async fn close(&self, diags: &mut Diagnostics, private_state: Vec<u8>) -> Option<()> {
-        let private_state = RawValue::MessagePack(private_state);
-        let private_state = private_state.deserialize(diags)?;
+        let private_state = RawValue::deserialize_vec(diags, &private_state)?;
         <T as EphemeralResource>::close(self, diags, private_state).await
     }
 }

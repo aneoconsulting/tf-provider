@@ -37,18 +37,25 @@ use crate::value::{Value, ValueAny};
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Value<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(ValueVisitor(PhantomData))
+        let visitor = ValueVisitor {
+            human_readable: deserializer.is_human_readable(),
+            content: PhantomData,
+        };
+        deserializer.deserialize_any(visitor)
     }
 }
 
-struct ValueVisitor<T>(PhantomData<T>);
+struct ValueVisitor<T> {
+    human_readable: bool,
+    content: PhantomData<T>,
+}
 
 /// Deserialize the content of the value from what has already been read
 macro_rules! visit_content {
     ($($visit:ident($type:ty) => $deserializer:expr;)*) => {
         $(
             fn $visit<E: Error>(self, value: $type) -> Result<Self::Value, E> {
-                T::deserialize(Content($deserializer(value))).map(Value::Value)
+                T::deserialize(Content($deserializer(value), self.human_readable)).map(Value::Value)
             }
         )*
     };
@@ -74,13 +81,25 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ValueVisitor<T> {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-        T::deserialize(Content(SeqAccessDeserializer::new(seq))).map(Value::Value)
+        T::deserialize(Content(
+            SeqAccessDeserializer::new(seq),
+            self.human_readable,
+        ))
+        .map(Value::Value)
     }
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-        T::deserialize(Content(MapAccessDeserializer::new(map))).map(Value::Value)
+        T::deserialize(Content(
+            MapAccessDeserializer::new(map),
+            self.human_readable,
+        ))
+        .map(Value::Value)
     }
     fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
-        T::deserialize(Content(EnumAccessDeserializer::new(data))).map(Value::Value)
+        T::deserialize(Content(
+            EnumAccessDeserializer::new(data),
+            self.human_readable,
+        ))
+        .map(Value::Value)
     }
 
     fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
@@ -95,7 +114,10 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ValueVisitor<T> {
     fn visit_newtype_struct<D: Deserializer<'de>>(self, ext: D) -> Result<Self::Value, D::Error> {
         IgnoredAny::deserialize(ext)?;
         // The content itself might be able to be unknown
-        let content = T::deserialize(Content(Unknown::<D::Error>(PhantomData)));
+        let content = T::deserialize(Content(
+            Unknown::<D::Error>(PhantomData),
+            self.human_readable,
+        ));
         Ok(content.map_or(Value::Unknown, Value::Value))
     }
 }
@@ -156,12 +178,16 @@ impl<'de> Visitor<'de> for ValueAnyVisitor {
 
 /// Deserializer of a value that is neither null nor unknown
 ///
-/// The deserializers provided by [`serde::de::value`] do not support [`Option`], nor newtypes.
-struct Content<D>(D);
+/// The deserializers provided by [`serde::de::value`] do not support [`Option`], nor newtypes,
+/// and are always human readable.
+struct Content<D>(D, bool);
 
 impl<'de, D: Deserializer<'de>> Deserializer<'de> for Content<D> {
     type Error = D::Error;
 
+    fn is_human_readable(&self) -> bool {
+        self.1
+    }
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
         self.0.deserialize_any(visitor)
     }
@@ -210,9 +236,9 @@ impl<'de, E: Error> Deserializer<'de> for Unknown<E> {
 
 #[cfg(test)]
 mod tests {
-    use std::fmt::Debug;
+    use std::{fmt::Debug, net::IpAddr};
 
-    use serde::de::DeserializeOwned;
+    use serde::{Serialize, de::DeserializeOwned};
     use serde_json::json;
 
     use super::*;
@@ -311,6 +337,37 @@ mod tests {
             json!([{"b": true, "n": null, "s": "a"}, -1]),
             ValueAny::List(vec![ValueAny::Map(map), ValueAny::Number(-1)]),
         );
+    }
+
+    #[test]
+    fn text_and_binary_representations() {
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Host {
+            bare: IpAddr,
+            value: Value<IpAddr>,
+        }
+
+        let mut diags = Diagnostics::default();
+        let ip = IpAddr::from([1, 2, 3, 4]);
+        let host = Value::Value(Host {
+            bare: ip,
+            value: Value::Value(ip),
+        });
+
+        // Terraform expects strings
+        let state = RawValue::serialize(&mut diags, &host).unwrap();
+        let json = json!({"bare": "1.2.3.4", "value": "1.2.3.4"});
+        assert_eq!(
+            state,
+            RawValue::MessagePack(rmp_serde::to_vec(&json).unwrap())
+        );
+        assert_eq!(state.deserialize(&mut diags).as_ref(), Some(&host));
+
+        // The encoding of the private states must not change
+        let private = RawValue::serialize_vec(&mut diags, &host).unwrap();
+        assert_eq!(private, rmp_serde::to_vec_named(&host).unwrap());
+        assert_eq!(RawValue::deserialize_vec(&mut diags, &private), Some(host));
+        assert!(diags.errors.is_empty());
     }
 
     #[test]
