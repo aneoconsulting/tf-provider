@@ -22,7 +22,7 @@ use std::fs::File;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use base64::Engine;
 use futures::TryFutureExt;
 use rcgen::{BasicConstraints, IsCa};
@@ -47,6 +47,10 @@ use crate::resource::DynamicResource;
 use crate::{schema::Schema, Diagnostics};
 
 const CORE_PROTOCOL_VERSION: u8 = 1;
+
+/// Environment variable set by Terraform and OpenTofu when they launch a provider
+const MAGIC_COOKIE_KEY: &str = "TF_PLUGIN_MAGIC_COOKIE";
+const MAGIC_COOKIE_VALUE: &str = "d602bf8f470bc67ca7faa0386276bbdd4330efaf76d1a219cb4d6991ca9872b2";
 
 /// Maximum size of the messages received from Terraform (same as terraform-plugin-go)
 const MAX_MESSAGE_SIZE: usize = 256 << 20;
@@ -172,6 +176,10 @@ impl Server {
 ///
 /// It is not safe to cancel the output future
 ///
+/// # Errors
+///
+/// Fail immediately if the process has not been launched by Terraform or OpenTofu.
+///
 /// # Signals
 ///
 /// Interrupts (Ctrl-C) are ignored from the first call, and until the end of the process.
@@ -194,6 +202,10 @@ pub async fn serve<U: ToString, V: DynamicProvider>(name: U, provider: V) -> Res
 ///
 /// It is not safe to cancel the output future
 ///
+/// # Errors
+///
+/// Fail immediately if the process has not been launched by Terraform or OpenTofu.
+///
 /// # Signals
 ///
 /// Interrupts (Ctrl-C) are ignored from the first call, and until the end of the process.
@@ -203,6 +215,13 @@ pub async fn serve<U: ToString, V: DynamicProvider>(name: U, provider: V) -> Res
 ///
 /// [`serve`]
 pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> Result<()> {
+    if env::var_os(MAGIC_COOKIE_KEY).is_none_or(|cookie| cookie != MAGIC_COOKIE_VALUE) {
+        bail!(
+            "This binary is a Terraform provider. It is not meant to be executed directly.\n\
+            Please execute Terraform or OpenTofu, which will launch the provider automatically."
+        );
+    }
+
     let server = Arc::new(Server::new(name, provider));
     let addrs = SockAddrIter::new()?;
     let (tcp_stream, endpoint) = listen(addrs)?;
