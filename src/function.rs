@@ -211,13 +211,19 @@ impl<'de> de::Deserializer<'de> for &mut Decoder<'de> {
     deserialize!(deserialize_bytes);
     deserialize!(deserialize_byte_buf);
     deserialize!(deserialize_option);
-    deserialize!(deserialize_unit);
 
     fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: de::Visitor<'de>,
     {
         visitor.visit_seq(self)
+    }
+
+    fn deserialize_unit<V>(self, visitor: V) -> Result<V::Value, Self::Error>
+    where
+        V: de::Visitor<'de>,
+    {
+        visitor.visit_unit()
     }
 
     fn deserialize_unit_struct<V>(
@@ -351,5 +357,23 @@ impl<'de> de::SeqAccess<'de> for Decoder<'de> {
 
     fn size_hint(&self) -> Option<usize> {
         Some(self.params.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode<'a, T: Deserialize<'a>>(params: &'a [RawValue]) -> (Result<T, DecoderError>, usize) {
+        let mut decoder = Decoder { params, index: 0 };
+        let result = T::deserialize(&mut decoder);
+        (result, decoder.params.len())
+    }
+
+    #[test]
+    fn decode_unit() {
+        let (result, remaining) = decode::<()>(&[]);
+        assert!(result.is_ok());
+        assert_eq!(remaining, 0);
     }
 }
