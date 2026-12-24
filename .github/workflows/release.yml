@@ -1,8 +1,7 @@
 on:
   release:
     types:
-      - prereleased
-      - released
+      - published
 
 name: Release
 
