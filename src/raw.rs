@@ -162,18 +162,6 @@ impl RawValue {
         }
     }
 
-    /// Former name of [`serialize_private_state`](Self::serialize_private_state)
-    #[deprecated(
-        since = "0.3.0",
-        note = "use `serialize_private_state` for private states, or `serialize` for states"
-    )]
-    pub fn serialize_vec<T>(diags: &mut Diagnostics, value: &T) -> Option<Vec<u8>>
-    where
-        T: Serialize,
-    {
-        Self::serialize_private_state(diags, value)
-    }
-
     /// Serialize `value` into a [`RawValue`]
     ///
     /// # Arguments
