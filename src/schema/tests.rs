@@ -1039,6 +1039,55 @@ fn write_only_not_null() {
     Schema::of::<Invalid>();
 }
 
+/// The names of the generated code do not conflict with the ones around the structure
+#[test]
+fn generated_names() {
+    #![allow(non_upper_case_globals)]
+    const value: &str = "constant";
+    const visitor: &str = "other";
+    const path: &str = "";
+    const diags: &str = "";
+    const state: &str = "";
+    const map: &str = "";
+    const field0: &str = "";
+    const serializer: &str = "";
+    const deserializer: &str = "";
+    const info: &str = "";
+    const index: &str = "";
+    const f: &str = "";
+    fn valid<T>(_: &T, _: &mut Diagnostics, _: AttributePath) {}
+    macro_rules! structure {
+        ($name:ident { $($fields:tt)* }) => {
+            #[derive(Debug, PartialEq, Schema)]
+            #[tf(description = path, validate = valid)]
+            struct $name { $($fields)* }
+        };
+    }
+    structure!(Names {
+        #[tf(description = value, validate = valid)]
+        a: Value<Pair>,
+        #[tf(block, description = visitor)]
+        b: Value<Leaf>,
+    });
+    #[derive(Debug, PartialEq, Schema)]
+    struct Pair(Value<i64>, #[tf(validate = valid)] Value<i64>);
+
+    let _ = [
+        diags,
+        state,
+        map,
+        field0,
+        serializer,
+        deserializer,
+        info,
+        index,
+        f,
+    ];
+    let block = Schema::of::<Names>().block;
+    assert_eq!(block.attributes["a"].description.content, "constant");
+    json_round_trip::<Names>(json!({"a": [1, 2], "b": [{"even": 2}]}));
+}
+
 #[test]
 fn nested_attributes_have_no_type() {
     let attribute = |attr_type| Attribute {

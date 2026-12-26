@@ -270,9 +270,9 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             let ty = &field.ty;
             let description = description(&opts.description, &field.attrs);
             let mut value = quote!(&self.#ident);
-            let mut decoded = quote!(map.next_value::<#ty>()?);
+            let mut decoded = quote!(__map.next_value::<#ty>()?);
             // The errors are attached to the field
-            let span = ty.span();
+            let span = ty.span().resolved_at(Span::call_site());
             if is_generic {
                 generic_checks.push(opts.check_values(&quote!(#ty)));
             } else {
@@ -283,7 +283,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             if opts.block {
                 opts.check_block(field)?;
                 value = quote_spanned!(span=> &::tf_provider::__private::BlockRef(&self.#ident));
-                decoded = quote_spanned!(span=> map.next_value::<::tf_provider::__private::BlockOwned<#ty>>()?.0);
+                decoded = quote_spanned!(span=> __map.next_value::<::tf_provider::__private::BlockOwned<#ty>>()?.0);
                 let bound: WherePredicate = parse_quote! {
                     #ty: ::tf_provider::schema::ValueLike<Type: ::tf_provider::__private::AsBlock>
                 };
@@ -296,7 +296,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 }};
                 terraform_type = quote!(StructWithBlocks);
                 fields.push(quote_spanned! {span=>
-                    let visitor = visitor.block(#info, |value| &value.#ident);
+                    let __visitor = __visitor.block(#info, |__value| &__value.#ident);
                 });
             } else {
                 let constraint = opts.constraint(field)?;
@@ -319,19 +319,21 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 });
                 fields.push(match &opts.attr_type {
                     Some(ty) => {
-                        quote_spanned!(ty.span()=> let visitor = visitor.typed::<#ty>(#info);)
+                        let span = ty.span().resolved_at(Span::call_site());
+                        quote_spanned!(span=> let __visitor = __visitor.typed::<#ty>(#info);)
                     }
                     None => quote_spanned! {span=>
-                        let visitor = visitor.attribute(#info, |value| &value.#ident);
+                        let __visitor = __visitor.attribute(#info, |__value| &__value.#ident);
                     },
                 });
             }
             for function in &opts.validate {
-                validate
-                    .push(quote!((#function)(&self.#ident, diags, path.clone().attribute(#name));));
+                validate.push(
+                    quote!((#function)(&self.#ident, __diags, __path.clone().attribute(#name));),
+                );
             }
             find_lifetimes(quote!(#ty), opts.borrow, &mut borrowed);
-            serialize.push(quote!(state.serialize_field(#name, #value)?;));
+            serialize.push(quote!(__state.serialize_field(#name, #value)?;));
             decode.push(decoded);
             idents.push(ident);
             names.push(name);
@@ -367,7 +369,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
         },
         quote!(|| ::tf_provider::schema::Description::markdown("")),
         quote! {
-            ::tf_provider::schema::types::StructType::validate_fields(self, diags, &path);
+            ::tf_provider::schema::types::StructType::validate_fields(self, __diags, &__path);
             #(#validate)*
         },
     );
@@ -378,10 +380,10 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             #(const VERSION: i64 = #version;)*
             const DEPRECATED: bool = #deprecated;
 
-            fn fields<__V: ::tf_provider::schema::types::FieldVisitor<Self>>(visitor: __V) {
+            fn fields<__V: ::tf_provider::schema::types::FieldVisitor<Self>>(__visitor: __V) {
                 #(const { #generic_checks };)*
                 #(#fields)*
-                let _ = visitor;
+                let _ = __visitor;
             }
         }
     };
@@ -389,16 +391,16 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
     let count = names.len();
     let indices = 0..count;
     let vars: Vec<_> = (0..count)
-        .map(|i| format_ident!("field{i}", span = Span::mixed_site()))
+        .map(|i| format_ident!("__field{i}", span = Span::mixed_site()))
         .collect();
 
     let serialize = quote! {
                 #[allow(unused_imports)]
                 use ::tf_provider::__private::serde::ser::SerializeStruct as _;
                 #[allow(unused_mut)]
-                let mut state = serializer.serialize_struct(#ident_name, #count)?;
+                let mut __state = __serializer.serialize_struct(#ident_name, #count)?;
                 #(#serialize)*
-                state.end()
+                __state.end()
     };
     let deserialize = |generics: &Generics| {
         let (de_impl, _, de_where) = generics.split_for_impl();
@@ -410,24 +412,24 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 {
                     type Value = #ident #ty_generics;
 
-                    fn expecting(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                        f.write_str(concat!("struct ", #ident_name))
+                    fn expecting(&self, __f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                        __f.write_str(concat!("struct ", #ident_name))
                     }
 
                     fn visit_map<__A: ::tf_provider::__private::serde::de::MapAccess<'__de>>(
                         self,
-                        mut map: __A,
+                        mut __map: __A,
                     ) -> ::std::result::Result<Self::Value, __A::Error> {
                         #(let mut #vars = ::std::option::Option::None;)*
-                        while let ::std::option::Option::Some(index) =
-                            map.next_key_seed(::tf_provider::__private::FieldNames(NAMES))?
+                        while let ::std::option::Option::Some(__index) =
+                            __map.next_key_seed(::tf_provider::__private::FieldNames(NAMES))?
                         {
-                            match index {
+                            match __index {
                                 #(::std::option::Option::Some(#indices) => {
                                     #vars = ::std::option::Option::Some(#decode);
                                 })*
                                 _ => {
-                                    map.next_value::<::tf_provider::__private::serde::de::IgnoredAny>()?;
+                                    __map.next_value::<::tf_provider::__private::serde::de::IgnoredAny>()?;
                                 }
                             }
                         }
@@ -436,7 +438,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                         })
                     }
                 }
-                deserializer.deserialize_struct(
+                __deserializer.deserialize_struct(
                     #ident_name,
                     NAMES,
                     __Visitor(::std::marker::PhantomData),
@@ -481,12 +483,12 @@ fn expand_tuple(
         opts.check_member(field)?;
         let member = Index::from(index);
         let path = if is_tuple {
-            quote!(path.clone().index(#member))
+            quote!(__path.clone().index(#member))
         } else {
-            quote!(path.clone())
+            quote!(__path.clone())
         };
         for function in &opts.validate {
-            validate.push(quote!((#function)(&self.#member, diags, #path);));
+            validate.push(quote!((#function)(&self.#member, __diags, #path);));
         }
         let ty = &field.ty;
         find_lifetimes(quote!(#ty), opts.borrow, &mut borrowed);
@@ -502,7 +504,7 @@ fn expand_tuple(
     };
     let members = (0..fields.len()).map(Index::from);
     let vars: Vec<_> = (0..fields.len())
-        .map(|i| format_ident!("field{i}"))
+        .map(|i| format_ident!("__field{i}"))
         .collect();
     let value = content(members.map(|member| quote!(&self.#member)).collect());
     let pattern = content(vars.iter().map(|var| quote!(#var)).collect());
@@ -535,7 +537,7 @@ fn expand_tuple(
         },
         quote!(#like::description),
         quote! {
-            ::tf_provider::schema::ValueLike::validate(&#value, diags, path.clone());
+            ::tf_provider::schema::ValueLike::validate(&#value, __diags, __path.clone());
             #(#validate)*
         },
     );
@@ -543,11 +545,11 @@ fn expand_tuple(
         input,
         &[],
         &borrowed,
-        quote!(::tf_provider::__private::serde::Serialize::serialize(&#value, serializer)),
+        quote!(::tf_provider::__private::serde::Serialize::serialize(&#value, __serializer)),
         |_| {
             quote! {
                 let #pattern =
-                    <#ty as ::tf_provider::__private::serde::Deserialize>::deserialize(deserializer)?;
+                    <#ty as ::tf_provider::__private::serde::Deserialize>::deserialize(__deserializer)?;
                 ::std::result::Result::Ok(Self(#(#vars),*))
             }
         },
@@ -584,11 +586,11 @@ fn value_like(
 
             fn validate(
                 &self,
-                diags: &mut ::tf_provider::Diagnostics,
-                path: ::tf_provider::AttributePath,
+                __diags: &mut ::tf_provider::Diagnostics,
+                __path: ::tf_provider::AttributePath,
             ) {
                 #validate
-                #((#validate_struct)(self, diags, path.clone());)*
+                #((#validate_struct)(self, __diags, __path.clone());)*
             }
         }
     }
@@ -613,7 +615,7 @@ fn serde_impls(
         impl #ser_impl ::tf_provider::__private::serde::Serialize for #ident #ty_generics #ser_where {
             fn serialize<__S: ::tf_provider::__private::serde::Serializer>(
                 &self,
-                serializer: __S,
+                __serializer: __S,
             ) -> ::std::result::Result<__S::Ok, __S::Error> {
                 #serialize
             }
@@ -622,7 +624,7 @@ fn serde_impls(
         #[automatically_derived]
         impl #de_impl ::tf_provider::__private::serde::Deserialize<'__de> for #ident #ty_generics #de_where {
             fn deserialize<__D: ::tf_provider::__private::serde::Deserializer<'__de>>(
-                deserializer: __D,
+                __deserializer: __D,
             ) -> ::std::result::Result<Self, __D::Error> {
                 #deserialize
             }
