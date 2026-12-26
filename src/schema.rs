@@ -16,7 +16,7 @@
 
 //! Schema of the providers, resources, data sources, and functions
 //!
-//! A [`Schema`] is a versioned [`Block`], which is composed of [`Attribute`]s and [`NestedBlock`]s.
+//! A [`Schema`](struct@Schema) is a versioned [`Block`], which is composed of [`Attribute`]s and [`NestedBlock`]s.
 //! Functions are described with a [`FunctionSchema`] instead.
 
 use std::{collections::HashMap, fmt::Display, hash::Hash};
@@ -24,6 +24,9 @@ use std::{collections::HashMap, fmt::Display, hash::Hash};
 use serde::{Serialize, ser::SerializeMap};
 
 use crate::tfplugin6;
+
+pub use crate::schema_type::{AttributeLike, BlockLike, Nesting, ValueLike};
+pub use tf_provider_derive::Schema;
 
 /// Specify if a description must interpreted as markdown or plain
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]

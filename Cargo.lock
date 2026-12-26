@@ -1320,6 +1320,7 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "serde_path_to_error",
+ "tf-provider-derive",
  "time",
  "tokio",
  "tokio-stream",
@@ -1330,6 +1331,15 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "tf-provider-derive"
+version = "0.3.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

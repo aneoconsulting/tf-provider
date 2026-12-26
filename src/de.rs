@@ -45,6 +45,11 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Value<T> {
     }
 }
 
+/// Value decoded from an unknown value
+pub(crate) fn unknown<'de, T: Deserialize<'de>, E: Error>(human_readable: bool) -> Result<T, E> {
+    T::deserialize(Content(Unknown(PhantomData), human_readable))
+}
+
 struct ValueVisitor<T> {
     human_readable: bool,
     content: PhantomData<T>,
@@ -114,10 +119,7 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ValueVisitor<T> {
     fn visit_newtype_struct<D: Deserializer<'de>>(self, ext: D) -> Result<Self::Value, D::Error> {
         IgnoredAny::deserialize(ext)?;
         // The content itself might be able to be unknown
-        let content = T::deserialize(Content(
-            Unknown::<D::Error>(PhantomData),
-            self.human_readable,
-        ));
+        let content = unknown::<T, D::Error>(self.human_readable);
         Ok(content.map_or(Value::Unknown, Value::Value))
     }
 }
