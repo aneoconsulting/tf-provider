@@ -129,10 +129,11 @@ impl FieldOptions {
             (false, false, false, _) if self.attr_type.is_some() => {
                 Err("`required`, `optional`, or `computed` must be specified along with `type`")
             }
+            (false, false, false, true) => Ok(quote!(#constraint::OptionalWriteOnly)),
             // Deduced from the type of the field
-            (false, false, false, write_only) => {
+            (false, false, false, false) => {
                 let ty = &field.ty;
-                Ok(quote!(::tf_provider::__private::default_constraint::<#ty>(#write_only)))
+                Ok(quote!(::tf_provider::__private::default_constraint::<#ty>()))
             }
             (_, _, true, true) => Err("a write-only attribute cannot be computed"),
             (true, true, _, _) => Err("an attribute cannot be both required and optional"),
@@ -142,26 +143,29 @@ impl FieldOptions {
     }
 
     /// Check that the type `ty` of the field can hold all the values that Terraform can send
-    fn check_values(&self, ty: &TokenStream) -> Option<TokenStream> {
-        let (condition, message) = if self.block {
-            (
+    fn check_values(&self, ty: &TokenStream) -> TokenStream {
+        let check = |condition, message| quote_spanned!(ty.span()=> assert!(#condition, #message););
+        let mut checks = TokenStream::new();
+        if self.block {
+            checks.extend(check(
                 quote!(::tf_provider::__private::accepts_blocks::<#ty>()),
                 "the blocks can be unknown: wrap the type in a `Value`",
-            )
-        } else if self.required || self.attr_type.is_some() {
-            return None;
-        } else if self.optional || self.computed {
-            (
-                quote!(<#ty as ::tf_provider::schema::ValueLike>::NULLABLE),
-                "an optional or computed attribute can be null: wrap the type in a `Value`",
-            )
-        } else {
-            (
-                quote!(::tf_provider::__private::accepts_unknown::<#ty>()),
-                "the attribute and its elements can be unknown: wrap them in a `Value` or a `MaybeUnknown`, or specify the constraint",
-            )
-        };
-        Some(quote_spanned!(ty.span()=> assert!(#condition, #message);))
+            ));
+        } else if self.attr_type.is_none() {
+            if self.optional || self.computed || self.write_only {
+                checks.extend(check(
+                    quote!(<#ty as ::tf_provider::schema::ValueLike>::NULLABLE),
+                    "an optional, computed, or write-only attribute can be null: wrap the type in a `Value`",
+                ));
+            }
+            if !(self.required || self.optional || self.computed) {
+                checks.extend(check(
+                    quote!(::tf_provider::__private::accepts_unknown::<#ty>()),
+                    "the attribute and its elements can be unknown: wrap them in a `Value` or a `MaybeUnknown`, or specify the constraint",
+                ));
+            }
+        }
+        checks
     }
 
     /// Is there an option that only makes sense for an attribute
@@ -270,7 +274,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             // The errors are attached to the field
             let span = ty.span();
             if is_generic {
-                generic_checks.extend(opts.check_values(&quote!(#ty)));
+                generic_checks.push(opts.check_values(&quote!(#ty)));
             } else {
                 checks.extend(immediate_check(&input.generics, ty, |ty| {
                     opts.check_values(ty)
@@ -344,6 +348,8 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
     if let Some(errors) = errors {
         return Err(errors);
     }
+
+    generic_checks.retain(|check| !check.is_empty());
 
     let ident = &input.ident;
     let ident_name = ident.unraw().to_string();
@@ -630,17 +636,20 @@ fn serde_impls(
 fn immediate_check(
     generics: &Generics,
     ty: &Type,
-    check: impl FnOnce(&TokenStream) -> Option<TokenStream>,
-) -> Option<TokenStream> {
+    check: impl FnOnce(&TokenStream) -> TokenStream,
+) -> TokenStream {
     let lifetimes: Vec<_> = generics.lifetimes().map(|def| &def.lifetime).collect();
     let statics = lifetimes.iter().map(|_| quote!('static));
-    let check = check(&quote_spanned!(ty.span()=> __Field<#(#statics),*>))?;
-    Some(quote! {
+    let check = check(&quote_spanned!(ty.span()=> __Field<#(#statics),*>));
+    if check.is_empty() {
+        return check;
+    }
+    quote! {
         const _: () = {
             type __Field<#(#lifetimes),*> = #ty;
             #check
         };
-    })
+    }
 }
 
 fn is_generic(generics: &Generics) -> bool {

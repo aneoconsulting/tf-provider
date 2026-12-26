@@ -16,6 +16,8 @@
 
 //! Visits of the fields of a structure
 
+use std::{any::type_name, cell::Cell};
+
 use super::{
     Attribute, AttributeConstraint, AttributeLike, Block, Description, NestedBlock, ValueLike,
     sealed::{AsBlock, SchemaCallbacks, accepts_blocks, is_optional_block},
@@ -23,12 +25,42 @@ use super::{
 };
 use crate::{AttributePath, Diagnostics};
 
+/// Nesting of the type whose schema is being computed
+struct Nested;
+
+impl Nested {
+    const MAX: usize = 64;
+
+    thread_local! {
+        static DEPTH: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Avoid a stack overflow if `T` contains itself, `T` being nested until the result is dropped
+    fn enter<T>() -> Self {
+        let depth = Self::DEPTH.get();
+        assert!(
+            depth < Self::MAX,
+            "`{}` is nested too deeply: a type that contains itself has no schema",
+            type_name::<T>()
+        );
+        Self::DEPTH.set(depth + 1);
+        Self
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        Self::DEPTH.set(Self::DEPTH.get() - 1);
+    }
+}
+
 /// Compute the schema of a structure
 pub(super) struct SchemaVisitor<'a>(&'a mut Block);
 
 impl SchemaVisitor<'_> {
     /// Block without its description
     pub(super) fn block<T: StructType>() -> Block {
+        let _nested = Nested::enter::<T>();
         let mut block = Block {
             version: T::VERSION,
             deprecated: T::DEPRECATED,
@@ -57,9 +89,9 @@ impl SchemaCallbacks for SchemaVisitor<'_> {}
 
 impl<S> FieldVisitor<S> for SchemaVisitor<'_> {
     fn attribute<T: AttributeLike>(self, info: AttributeInfo, _: impl Fn(&S) -> &T) -> Self {
-        use AttributeConstraint::{Required, RequiredWriteOnly};
+        // A write-only attribute is always null in the plan
         assert!(
-            T::NULLABLE || matches!(info.constraint, Required | RequiredWriteOnly),
+            T::NULLABLE || matches!(info.constraint, AttributeConstraint::Required),
             "the attribute `{}` can be null, but not its type",
             info.name
         );

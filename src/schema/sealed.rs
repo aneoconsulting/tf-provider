@@ -16,8 +16,11 @@
 
 //! Rules of each Terraform type, that are not part of the public interface
 
+use std::collections::HashMap;
+
 use super::{
-    AttributeConstraint, AttributeLike, AttributeType, Block, BlockLike, NestedBlock, ValueLike,
+    Attribute, AttributeConstraint, AttributeLike, AttributeType, Block, BlockLike, NestedBlock,
+    ValueLike,
     types::{Dynamic, List, Map, Number, Object, Set, Struct, StructType, StructWithBlocks},
     visitors::SchemaVisitor,
 };
@@ -35,7 +38,10 @@ pub trait Type {}
 ///
 /// The rules depend on the Terraform type, so they cannot be directly on [`AttributeLike`]:
 /// the implementations would overlap.
-#[diagnostic::on_unimplemented(message = "`{Self}` cannot be used as an attribute")]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be used as an attribute",
+    note = "if it is a structure with nested blocks, it can only be used as a block: add `#[tf(block)]` to the field"
+)]
 #[expect(unnameable_types, reason = "sealed")]
 pub trait AsAttribute: Type {
     /// Can all the values inside be unknown
@@ -127,6 +133,36 @@ scalar_type! {
     Dynamic: Any;
 }
 
+/// Type of a value inside another one, for which Terraform only knows the types of the attributes
+fn plain_type<T: AttributeLike>() -> AttributeType {
+    let ty = T::attribute_type();
+    check_plain_type(&ty);
+    ty
+}
+
+fn check_plain_type(ty: &AttributeType) {
+    use AttributeType::*;
+    if let AttributeSingle(attrs)
+    | AttributeList(attrs)
+    | AttributeSet(attrs)
+    | AttributeMap(attrs) = ty
+    {
+        check_plain_attributes(attrs);
+    }
+}
+
+fn check_plain_attributes(attributes: &HashMap<String, Attribute>) {
+    use AttributeConstraint::{OptionalWriteOnly, RequiredWriteOnly};
+    for (name, attribute) in attributes {
+        assert!(
+            !attribute.sensitive
+                && !matches!(attribute.constraint, OptionalWriteOnly | RequiredWriteOnly),
+            "the attribute `{name}` cannot be sensitive or write-only inside a tuple, an object, or nested collections: specify it for the whole value"
+        );
+        check_plain_type(&attribute.attr_type);
+    }
+}
+
 impl<T> NoBlocks for Struct<T> {}
 
 impl<T> NoBlocks for Object<T> {}
@@ -144,9 +180,11 @@ impl<T: StructType<Type: NoBlocks>> AsAttribute for Object<T> {
     const CONTENT_ACCEPTS_UNKNOWN: bool = true;
 
     fn attribute_type() -> AttributeType {
-        let attributes = SchemaVisitor::block::<T>().attributes.into_iter();
+        let attributes = SchemaVisitor::block::<T>().attributes;
+        check_plain_attributes(&attributes);
         AttributeType::Object(
             attributes
+                .into_iter()
                 .map(|(name, attr)| (name, attr.attr_type))
                 .collect(),
         )
@@ -195,7 +233,7 @@ macro_rules! collection_type {
             fn attribute_type() -> AttributeType {
                 match T::attribute_type() {
                     AttributeType::AttributeSingle(attrs) => AttributeType::$structures(attrs),
-                    element => AttributeType::$type(element.into()),
+                    _ => AttributeType::$type(plain_type::<T>().into()),
                 }
             }
         }
@@ -225,7 +263,7 @@ macro_rules! tuple_type {
             const CONTENT_ACCEPTS_UNKNOWN: bool = $(accepts_unknown::<$name>())&&*;
 
             fn attribute_type() -> AttributeType {
-                AttributeType::Tuple(vec![$($name::attribute_type()),*])
+                AttributeType::Tuple(vec![$(plain_type::<$name>()),*])
             }
         }
     };
@@ -249,12 +287,11 @@ pub const fn accepts_unknown<T: AttributeLike>() -> bool {
 }
 
 /// Constraint of an attribute that has no explicit one
-pub const fn default_constraint<T: ValueLike>(write_only: bool) -> AttributeConstraint {
-    match (T::NULLABLE, write_only) {
-        (true, false) => AttributeConstraint::Optional,
-        (true, true) => AttributeConstraint::OptionalWriteOnly,
-        (false, false) => AttributeConstraint::Required,
-        (false, true) => AttributeConstraint::RequiredWriteOnly,
+pub const fn default_constraint<T: ValueLike>() -> AttributeConstraint {
+    if T::NULLABLE {
+        AttributeConstraint::Optional
+    } else {
+        AttributeConstraint::Required
     }
 }
 

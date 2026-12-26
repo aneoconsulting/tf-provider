@@ -272,8 +272,8 @@ fn default_constraint() {
         required: MaybeUnknown<String>,
         required_nested: MaybeUnknown<Port>,
         required_map: MaybeUnknown<BTreeMap<String, MaybeUnknown<i64>>>,
-        #[tf(write_only)]
-        required_secret: MaybeUnknown<String>,
+        #[tf(required, write_only)]
+        required_secret: Value<String>,
         #[tf(required)]
         required_value: Value<String>,
         #[tf(required)]
@@ -759,14 +759,14 @@ fn tuple_struct() {
     #[derive(Debug, PartialEq, Schema)]
     struct State<'a> {
         #[tf(borrow)]
-        pair: Value<Pair<'a, Port>>,
+        pair: Value<Pair<'a, Leaf>>,
     }
 
     let attribute = &Schema::of::<State>().block.attributes["pair"];
-    assert_eq!(attribute.attr_type, <(Even, &str, Port)>::attribute_type());
+    assert_eq!(attribute.attr_type, <(Even, &str, Leaf)>::attribute_type());
     assert_eq!(attribute.description.content, "A pair");
 
-    let json = json!({"pair": [1, "a", {"number": 2, "type": null}]});
+    let json = json!({"pair": [1, "a", {"even": 2}]});
     let data = serde_json::to_string(&json).unwrap();
     let state: State = serde_json::from_str(&data).unwrap();
     assert_eq!(serde_json::to_value(&state).unwrap(), json);
@@ -964,6 +964,79 @@ fn terraform_types() {
         attributes["any"].attr_type,
         AttributeType::Map(AttributeType::Any.into())
     );
+}
+
+#[derive(Schema)]
+struct Secret {
+    #[tf(sensitive)]
+    password: Value<String>,
+}
+#[derive(Schema)]
+struct Token {
+    nested: Value<TokenValue>,
+}
+#[derive(Schema)]
+struct TokenValue {
+    #[tf(write_only)]
+    token: Value<String>,
+}
+#[derive(Schema)]
+struct Recursive {
+    children: Value<Vec<Value<Recursive>>>,
+}
+#[derive(Schema)]
+struct RecursiveBlock {
+    #[tf(block)]
+    children: Value<Vec<RecursiveBlock>>,
+}
+
+macro_rules! invalid_type {
+    ($($test:ident: $message:literal, $type:ty;)*) => {
+        $(#[test]
+        #[should_panic(expected = $message)]
+        fn $test() {
+            <$type>::attribute_type();
+        })*
+    };
+}
+invalid_type! {
+    sensitive_in_tuple: "the attribute `password` cannot be sensitive", (Even, Value<Secret>);
+    sensitive_in_lists: "the attribute `password` cannot be sensitive", Vec<Vec<Secret>>;
+    sensitive_in_object: "the attribute `password` cannot be sensitive", types::Object<Secret>;
+    write_only_in_tuple: "the attribute `token` cannot be sensitive", (Even, Value<Token>);
+    recursive: "Recursive", Recursive;
+}
+
+#[test]
+#[should_panic(expected = "a type that contains itself has no schema")]
+fn recursive_block() {
+    Schema::of::<RecursiveBlock>();
+}
+
+/// The marks are kept when Terraform knows the attributes
+#[test]
+fn nested_marks() {
+    let AttributeType::AttributeList(attributes) = <Vec<Secret>>::attribute_type() else {
+        panic!("not a list");
+    };
+    assert!(attributes["password"].sensitive);
+    <Vec<Token>>::attribute_type();
+}
+
+#[test]
+#[should_panic(expected = "the attribute `secret` can be null")]
+fn write_only_not_null() {
+    struct Invalid(String);
+    impl ValueLike for Invalid {
+        type Type = types::Struct<Self>;
+    }
+    impl StructType for Invalid {
+        fn fields<V: FieldVisitor<Self>>(visitor: V) {
+            let info = AttributeInfo::new("secret", AttributeConstraint::RequiredWriteOnly);
+            visitor.attribute(info, |value| &value.0);
+        }
+    }
+    Schema::of::<Invalid>();
 }
 
 #[test]
