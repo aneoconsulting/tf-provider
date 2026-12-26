@@ -285,12 +285,11 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 };
                 value_bounds.push(bound.clone());
                 block_bounds.push(bound);
-                let info = quote! {
-                    ::tf_provider::schema::types::BlockInfo {
-                        name: #name,
-                        description: #description,
-                    }
-                };
+                let info = quote! {{
+                    let mut __info = ::tf_provider::schema::types::BlockInfo::new(#name);
+                    __info.description = #description;
+                    __info
+                }};
                 terraform_type = quote!(StructWithBlocks);
                 fields.push(quote_spanned! {span=>
                     let visitor = visitor.block(#info, |value| &value.#ident);
@@ -302,15 +301,14 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     // Terraform requires them to be null in all the states
                     value = quote!(&());
                 }
-                let info = quote! {
-                    ::tf_provider::schema::types::AttributeInfo {
-                        name: #name,
-                        constraint: #constraint,
-                        description: #description,
-                        sensitive: #sensitive,
-                        deprecated: #deprecated,
-                    }
-                };
+                let info = quote! {{
+                    let mut __info =
+                        ::tf_provider::schema::types::AttributeInfo::new(#name, #constraint);
+                    __info.description = #description;
+                    __info.sensitive = #sensitive;
+                    __info.deprecated = #deprecated;
+                    __info
+                }};
                 let schema_type = opts.attr_type.as_ref().unwrap_or(ty);
                 value_bounds.push(parse_quote! {
                     #schema_type: ::tf_provider::schema::AttributeLike

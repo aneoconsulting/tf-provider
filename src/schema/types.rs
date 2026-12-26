@@ -163,6 +163,7 @@ pub trait FieldVisitor<S>: SchemaCallbacks + Sized {
 
 /// Information about an attribute that is not given by its type
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct AttributeInfo {
     /// Name of the attribute
     pub name: &'static str,
@@ -177,7 +178,7 @@ pub struct AttributeInfo {
 }
 
 impl AttributeInfo {
-    /// Attribute that only has a name, and a constraint
+    /// Attribute that only has a name, and a constraint: the other fields can be set afterwards
     pub const fn new(name: &'static str, constraint: AttributeConstraint) -> Self {
         Self {
             name,
@@ -191,6 +192,7 @@ impl AttributeInfo {
 
 /// Information about a nested block that is not given by its type
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct BlockInfo {
     /// Name of the block
     pub name: &'static str,
@@ -199,7 +201,7 @@ pub struct BlockInfo {
 }
 
 impl BlockInfo {
-    /// Block that only has a name
+    /// Block that only has a name: the other fields can be set afterwards
     pub const fn new(name: &'static str) -> Self {
         Self {
             name,
