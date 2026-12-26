@@ -64,6 +64,15 @@ pub use provider::{DynamicProvider, Provider};
 pub use resource::{DynamicResource, MovedResource, Resource};
 pub use server::{serve, serve_dynamic};
 
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::schema::private::*;
+}
+
+// The generated code refers to the crate by its name
+#[cfg(test)]
+extern crate self as tf_provider;
+
 #[macro_export]
 /// Build a hash map
 ///

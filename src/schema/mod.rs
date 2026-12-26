@@ -16,14 +16,26 @@
 
 //! Schema of the providers, resources, data sources, and functions
 //!
-//! A [`Schema`] is a versioned [`Block`], which is composed of [`Attribute`]s and [`NestedBlock`]s.
+//! A [`Schema`](struct@Schema) is a versioned [`Block`], which is composed of [`Attribute`]s and [`NestedBlock`]s.
 //! Functions are described with a [`FunctionSchema`] instead.
+
+mod impls;
+pub(crate) mod private;
+pub(crate) mod sealed;
+#[cfg(test)]
+mod tests;
+pub mod types;
+mod value_like;
+mod visitors;
 
 use std::{collections::HashMap, fmt::Display, hash::Hash};
 
 use serde::{Serialize, ser::SerializeMap};
 
 use crate::tfplugin6;
+
+pub use tf_provider_derive::Schema;
+pub use value_like::{AttributeLike, BlockLike, ValueLike};
 
 /// Specify if a description must interpreted as markdown or plain
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
@@ -586,28 +598,5 @@ impl From<&FunctionSchema> for tfplugin6::Function {
                 None => String::new(),
             },
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nested_attributes_have_no_type() {
-        let attribute = |attr_type| Attribute {
-            attr_type,
-            ..Default::default()
-        };
-        let inner = HashMap::from([("inner".to_string(), attribute(AttributeType::String))]);
-        let converted = cvt_attributes_tf6(&HashMap::from([(
-            "outer".to_string(),
-            attribute(AttributeType::AttributeSingle(inner)),
-        )]));
-
-        assert!(converted[0].r#type.is_empty());
-        let nested = converted[0].nested_type.as_ref().unwrap();
-        assert_eq!(nested.attributes[0].r#type, b"\"string\"");
-        assert!(nested.attributes[0].nested_type.is_none());
     }
 }

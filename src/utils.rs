@@ -84,6 +84,8 @@ macro_rules! tuple_sizes {
     };
 }
 
+pub(crate) use tuple_sizes;
+
 macro_rules! option_tuple {
     ($($name:ident $index:tt)*) => {
         impl<$($name),*> OptionFactor for ($(Option<$name>,)*) {

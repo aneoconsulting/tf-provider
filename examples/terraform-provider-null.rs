@@ -20,18 +20,20 @@ use anyhow::Result;
 use async_trait::async_trait;
 use rand::distr::Alphanumeric;
 use rand::{RngExt, rng};
-use serde::{Deserialize, Serialize};
 
-use tf_provider::schema::{
-    Attribute, AttributeConstraint, AttributeType, Block, Description, Schema,
-};
+use tf_provider::schema::{Block, Description, Schema};
 use tf_provider::value::{ValueEmpty, ValueMap, ValueString};
 use tf_provider::{AttributePath, Diagnostics, Provider, Resource, map, serve};
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Resource that does nothing
+#[derive(Debug, Clone, Default, Schema)]
+#[tf(version = 1)]
 pub struct NullState<'a> {
-    #[serde(borrow = "'a")]
+    /// Random identifier
+    #[tf(computed)]
     pub id: ValueString<'a>,
+    /// Values that recreate the resource when they change
+    #[tf(optional)]
     pub triggers: ValueMap<'a, ValueString<'a>>,
 }
 
@@ -45,28 +47,7 @@ impl Resource for NullResource {
     type ProviderMetaState<'a> = ValueEmpty;
 
     fn schema(&self, _diags: &mut Diagnostics) -> Option<Schema> {
-        Some(Schema {
-            version: 1,
-            block: Block {
-                version: 1,
-                description: Description::plain("Pouet"),
-                attributes: map! {
-                  "id" => Attribute {
-                    attr_type: AttributeType::String,
-                    description: Description::plain("ID"),
-                    constraint: AttributeConstraint::Computed,
-                    ..Default::default()
-                  },
-                  "triggers" => Attribute {
-                    attr_type: AttributeType::Map(AttributeType::String.into()),
-                    description: Description::plain("ID"),
-                    constraint: AttributeConstraint::Computed,
-                    ..Default::default()
-                  },
-                },
-                ..Default::default()
-            },
-        })
+        Some(Schema::of::<Self::State<'_>>())
     }
 
     async fn validate<'a>(&self, _diags: &mut Diagnostics, _config: Self::State<'a>) -> Option<()> {

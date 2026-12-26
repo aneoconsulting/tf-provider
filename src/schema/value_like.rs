@@ -1,0 +1,193 @@
+// This file is part of the tf-provider project
+//
+// Copyright (C) ANEO. All rights reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License")
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! Rust types that can be used in a schema
+
+use std::convert::Infallible;
+
+use super::{
+    AttributeType, Block, Description, Schema,
+    sealed::{AsAttribute, AsBlock, AsStruct, Type},
+};
+use crate::{AttributePath, Diagnostics, value::Value};
+
+/// Rust type that can be used in a schema, as an [attribute](AttributeLike), or as a [block](BlockLike)
+///
+/// It is implemented by the usual types, the wrappers ([`Value`], [`MaybeUnknown`](crate::value::MaybeUnknown), [`Option`]), and the collections.
+/// It is derived with [`Schema`](derive@crate::schema::Schema) for the structures.
+/// Like with serde, a structure whose fields have no names is a tuple,
+/// and it is the same as its content if it has only one field.
+///
+/// It must be implemented for the other custom types:
+///
+/// ```
+/// use serde::{Deserialize, Serialize};
+/// use tf_provider::{AttributePath, Diagnostics, schema::{ValueLike, types::Number}};
+///
+/// #[derive(Serialize, Deserialize)]
+/// struct Port(u16);
+///
+/// impl ValueLike for Port {
+///     type Type = Number;
+///
+///     fn validate(&self, diags: &mut Diagnostics, path: AttributePath) {
+///         if self.0 == 0 {
+///             diags.error_short("The port cannot be 0", path);
+///         }
+///     }
+/// }
+/// ```
+///
+/// | Type              | Null | Unknown | Default constraint | As a block   |
+/// |-------------------|------|---------|--------------------|--------------|
+/// | `T`               | no   | no      | must be explicit   | exactly once |
+/// | `MaybeUnknown<T>` | no   | yes     | required           | exactly once |
+/// | `Value<T>`        | yes  | yes     | optional           | at most once |
+/// | `Option<T>`       | yes  | no      | must be explicit   | not possible |
+///
+/// A block whose type is a collection, like `Value<Vec<T>>`, can appear any number of times.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be used in a schema",
+    note = "structures derive `Schema`, and other types implement `ValueLike`"
+)]
+pub trait ValueLike {
+    /// Terraform type of the value: one of the types of the module [`types`](super::types)
+    ///
+    /// The wrappers have the type of what they contain: `Value<Vec<T>>` has the same type as `Vec<T>`.
+    type Type: Type;
+
+    /// Can the value be null
+    const NULLABLE: bool = false;
+
+    /// Can the value be unknown
+    const UNKNOWN: bool = false;
+
+    /// Description of the attributes and blocks of this type that have none
+    fn description() -> Description {
+        Description::markdown("")
+    }
+
+    /// What remains of a value that has no content: either null or unknown
+    ///
+    /// It is [`None`] if the value has a content.
+    fn residual(&self) -> Option<Value<Infallible>> {
+        None
+    }
+
+    /// Validate the value, and all the values it contains
+    ///
+    /// The implementations are not called for the values that are null or unknown.
+    ///
+    /// With the derive macro, a field or a structure can also be validated by a function.
+    /// It receives the whole field, even if it is null or unknown:
+    ///
+    /// ```
+    /// use tf_provider::{AttributePath, Diagnostics, schema::Schema, value::{MaybeUnknown, Value}};
+    ///
+    /// #[derive(Schema)]
+    /// #[tf(validate = check_range)]
+    /// struct Range {
+    ///     #[tf(validate = check_port)]
+    ///     from: MaybeUnknown<u16>,
+    ///     to: Value<u16>,
+    /// }
+    ///
+    /// fn check_port(port: &MaybeUnknown<u16>, diags: &mut Diagnostics, path: AttributePath) {
+    ///     if let MaybeUnknown::Value(0) = port {
+    ///         diags.error_short("The port cannot be 0", path);
+    ///     }
+    /// }
+    ///
+    /// fn check_range(range: &Range, diags: &mut Diagnostics, path: AttributePath) {
+    ///     if let (MaybeUnknown::Value(from), Value::Value(to)) = (&range.from, &range.to) {
+    ///         if from > to {
+    ///             diags.error_short("The range is empty", path.attribute("to"));
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// It is not called automatically: call it on the configuration from the `validate` method
+    /// of the provider, the resource, or the data source:
+    ///
+    /// ```
+    /// # use tf_provider::{AttributePath, Diagnostics, schema::ValueLike};
+    /// # fn validate(diags: &mut Diagnostics, config: impl ValueLike) -> Option<()> {
+    /// config.validate(diags, AttributePath::root());
+    /// # Some(())
+    /// # }
+    /// ```
+    ///
+    /// # Arguments
+    ///
+    /// * `diags` - Diagnostics to record warnings and errors
+    /// * `path` - Path of the value
+    fn validate(&self, diags: &mut Diagnostics, path: AttributePath) {
+        let _ = (diags, path);
+    }
+}
+
+/// Rust type that can be used as an attribute
+///
+/// It cannot be implemented: it is deduced from the [Terraform type](ValueLike::Type).
+/// The collections can be used as attributes if their elements can, and the structures if they have no blocks.
+#[diagnostic::on_unimplemented(message = "`{Self}` cannot be used as an attribute")]
+pub trait AttributeLike: ValueLike<Type: AsAttribute> {
+    /// Equivalent type
+    fn attribute_type() -> AttributeType;
+}
+
+impl<T: ValueLike<Type: AsAttribute> + ?Sized> AttributeLike for T {
+    fn attribute_type() -> AttributeType {
+        <T::Type as AsAttribute>::attribute_type()
+    }
+}
+
+/// Rust type that can be used as a block
+///
+/// It cannot be implemented: it is deduced from the [Terraform type](ValueLike::Type), that must be a structure.
+/// A field can be used for nested blocks if its type, or the elements of its collection, can be used as a block.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be used as a block",
+    note = "only the structures can be used as blocks: derive `Schema`, or implement `StructType`"
+)]
+pub trait BlockLike: ValueLike<Type: AsStruct> {
+    /// Content of the block
+    fn block() -> Block;
+}
+
+#[diagnostic::do_not_recommend]
+impl<T: ValueLike<Type: AsStruct> + ?Sized> BlockLike for T {
+    fn block() -> Block {
+        Block {
+            description: T::description(),
+            ..<T::Type as AsBlock>::content()
+        }
+    }
+}
+
+impl Schema {
+    /// Schema of a structure
+    ///
+    /// The version of the schema is the one of the block.
+    pub fn of<T: BlockLike>() -> Self {
+        let block = T::block();
+        Self {
+            version: block.version,
+            block,
+        }
+    }
+}

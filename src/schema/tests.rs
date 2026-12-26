@@ -1,0 +1,985 @@
+// This file is part of the tf-provider project
+//
+// Copyright (C) ANEO. All rights reserved.
+//
+// Licensed under the Apache License, Version 2.0 (the "License")
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    fmt::Debug,
+    net::IpAddr,
+};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::json;
+
+use crate::{
+    AttributePath, Diagnostic, Diagnostics, RawValue, map,
+    schema::{
+        Attribute, AttributeConstraint, AttributeLike, AttributeType, Block, BlockLike,
+        Description, NestedBlock, Schema, ValueLike,
+        types::{self, AttributeInfo, BlockInfo, FieldVisitor, StructType},
+    },
+    value::{
+        self, MaybeUnknown, StructEmpty, Value, ValueAny, ValueList, ValueMap, ValueSet,
+        ValueString,
+    },
+};
+
+/// Port of a rule
+#[derive(Debug, PartialEq, Schema)]
+struct Port {
+    #[tf(required)]
+    number: Value<u16>,
+    #[tf(optional, computed, sensitive, deprecated)]
+    r#type: Option<String>,
+}
+
+/// A state
+///
+/// With *details*
+#[derive(Debug, PartialEq, Schema)]
+#[tf(version = 3, deprecated)]
+struct State<'a> {
+    /// Identifier
+    #[tf(computed)]
+    id: ValueString<'a>,
+    #[tf(optional)]
+    ip: Value<IpAddr>,
+    #[tf(required, write_only)]
+    secret: Value<String>,
+    #[tf(optional)]
+    ports: ValueList<Value<Port>>,
+    #[tf(optional, rename = "by_name")]
+    named: ValueMap<'a, Port>,
+    #[tf(optional, type = types::Dynamic)]
+    custom: serde_json::Value,
+    #[tf(block)]
+    single: Port,
+    /// Many ports
+    #[tf(block)]
+    many: ValueList<Port>,
+    #[tf(block)]
+    maybe: Value<Port>,
+}
+
+/// Same as `State`, but with serde
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct SerdePort {
+    number: Value<u16>,
+    r#type: Option<String>,
+}
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct SerdeState<'a> {
+    id: ValueString<'a>,
+    ip: Value<IpAddr>,
+    secret: Value<String>,
+    ports: ValueList<Value<SerdePort>>,
+    #[serde(rename = "by_name")]
+    named: ValueMap<'a, SerdePort>,
+    custom: serde_json::Value,
+    single: SerdePort,
+    many: ValueList<SerdePort>,
+    #[serde(with = "value::serde_as_vec")]
+    maybe: Value<SerdePort>,
+}
+
+fn state() -> serde_json::Value {
+    let port = json!({"number": 80, "type": null});
+    json!({
+        "id": "a", "ip": "1.2.3.4", "secret": null, "custom": [1, "a"],
+        "ports": [port, null, {"number": 81, "type": "tcp"}],
+        "by_name": {"http": port}, "single": port, "many": [port, port], "maybe": [port],
+    })
+}
+
+#[test]
+fn schema() {
+    let attribute = |attr_type, constraint, description| Attribute {
+        attr_type,
+        constraint,
+        description: Description::markdown(description),
+        ..Default::default()
+    };
+    let port: HashMap<String, Attribute> = map! {
+        "number" => attribute(AttributeType::Number, AttributeConstraint::Required, ""),
+        "type" => Attribute {
+            sensitive: true,
+            deprecated: true,
+            ..attribute(AttributeType::String, AttributeConstraint::OptionalComputed, "")
+        },
+    };
+    let block = |description| Block {
+        attributes: port.clone(),
+        description: Description::markdown(description),
+        ..Default::default()
+    };
+    let expected = Schema {
+        version: 3,
+        block: Block {
+            version: 3,
+            attributes: map! {
+                "id" => attribute(AttributeType::String, AttributeConstraint::Computed, "Identifier"),
+                "ip" => attribute(AttributeType::String, AttributeConstraint::Optional, ""),
+                "secret" => attribute(AttributeType::String, AttributeConstraint::RequiredWriteOnly, ""),
+                "ports" => attribute(AttributeType::AttributeList(port.clone()), AttributeConstraint::Optional, "Port of a rule"),
+                "by_name" => attribute(AttributeType::AttributeMap(port.clone()), AttributeConstraint::Optional, "Port of a rule"),
+                "custom" => attribute(AttributeType::Any, AttributeConstraint::Optional, ""),
+            },
+            blocks: map! {
+                "single" => NestedBlock::Single(block("Port of a rule")),
+                "many" => NestedBlock::List(block("Many ports")),
+                "maybe" => NestedBlock::Optional(block("Port of a rule")),
+            },
+            description: Description::markdown("A state\n\nWith *details*"),
+            deprecated: true,
+        },
+    };
+    assert_eq!(Schema::of::<State>(), expected);
+}
+
+fn check<T: Debug + DeserializeOwned + Serialize, U: Debug + DeserializeOwned + Serialize>(
+    json: &serde_json::Value,
+) {
+    for raw in [
+        RawValue::MessagePack(rmp_serde::to_vec(json).unwrap()),
+        RawValue::Json(serde_json::to_vec(json).unwrap()),
+    ] {
+        let (mut d1, mut d2) = Default::default();
+        let derived = raw.deserialize::<T>(&mut d1);
+        let expected = raw.deserialize::<U>(&mut d2);
+        assert_eq!(
+            format!("{derived:?}"),
+            format!("{expected:?}").replace("Serde", "")
+        );
+        let error = |d: Diagnostics| {
+            d.errors
+                .into_iter()
+                .map(|e| (e.summary.replace("Serde", ""), e.detail, e.attribute))
+                .next()
+        };
+        assert_eq!(error(d1), error(d2));
+        if let (Some(derived), Some(expected)) = (derived, expected) {
+            let mut diags = Diagnostics::default();
+            assert_eq!(
+                RawValue::serialize(&mut diags, &derived),
+                RawValue::serialize(&mut diags, &expected)
+            );
+            assert!(diags.errors.is_empty());
+        }
+    }
+}
+
+#[test]
+fn same_as_serde() {
+    check::<State, SerdeState>(&state());
+    for (pointer, value) in [
+        ("/ports/2/number", json!("http")),
+        ("/ports", json!(null)),
+        (
+            "/ports/0",
+            json!({"number": 1, "type": null, "ignored": [1, {"a": 2}]}),
+        ),
+        ("/by_name/http/number", json!(70000)),
+        ("/single", json!(null)),
+        ("/maybe", json!([])),
+        ("/many/1", json!({"type": "a"})),
+        ("/ip", json!("localhost")),
+    ] {
+        let mut state = state();
+        *state.pointer_mut(pointer).unwrap() = value;
+        check::<State, SerdeState>(&state);
+    }
+}
+
+#[test]
+fn write_only() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Secret {
+        #[tf(required, write_only)]
+        value: Value<String>,
+    }
+    let mut diags = Diagnostics::default();
+    let json = |value| RawValue::MessagePack(rmp_serde::to_vec(&value).unwrap());
+    let decoded: Vec<Secret> = json(json!([{"value": "a"}]))
+        .deserialize(&mut diags)
+        .unwrap();
+    assert_eq!(decoded[0].value, Value::Value("a".into()));
+    assert_eq!(
+        RawValue::serialize(&mut diags, &decoded),
+        Some(json(json!([{"value": null}])))
+    );
+}
+
+#[test]
+fn borrowed() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Borrowed<'a> {
+        #[tf(required)]
+        value: Value<&'a str>,
+        #[tf(optional, borrow)]
+        nested: Option<Nested<'a>>,
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    struct Nested<'a> {
+        #[tf(required)]
+        value: &'a str,
+    }
+    let data = rmp_serde::to_vec(&json!({"value": "abc", "nested": {"value": "def"}})).unwrap();
+    let decoded: Borrowed = rmp_serde::from_slice(&data).unwrap();
+    for value in [decoded.value.unwrap(), decoded.nested.unwrap().value] {
+        assert!(data.as_ptr_range().contains(&value.as_ptr()));
+    }
+}
+
+#[test]
+fn accepts_unknown() {
+    use super::private::accepts_unknown;
+
+    assert!(!accepts_unknown::<i64>());
+    assert!(accepts_unknown::<Value<i64>>());
+    assert!(!accepts_unknown::<Vec<Value<i64>>>());
+    assert!(!accepts_unknown::<Value<Vec<i64>>>());
+    assert!(accepts_unknown::<Value<Vec<Value<i64>>>>());
+    assert!(accepts_unknown::<Box<Value<Vec<MaybeUnknown<i64>>>>>());
+    assert!(!accepts_unknown::<Value<Vec<Value<Vec<i64>>>>>());
+    assert!(accepts_unknown::<Value<Vec<Value<Vec<Value<i64>>>>>>());
+    assert!(accepts_unknown::<Value<(Value<i64>, MaybeUnknown<String>)>>());
+    assert!(!accepts_unknown::<Value<(Value<i64>, String)>>());
+    assert!(!accepts_unknown::<Value<Vec<Value<(Value<Vec<i64>>,)>>>>());
+}
+
+#[test]
+fn default_constraint() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Defaults<'a> {
+        optional: ValueString<'a>,
+        optional_any: ValueAny,
+        optional_nested: Value<Port>,
+        optional_list: ValueList<ValueAny>,
+        #[tf(write_only)]
+        optional_secret: Value<String>,
+        required: MaybeUnknown<String>,
+        required_nested: MaybeUnknown<Port>,
+        required_map: MaybeUnknown<BTreeMap<String, MaybeUnknown<i64>>>,
+        #[tf(write_only)]
+        required_secret: MaybeUnknown<String>,
+        #[tf(required)]
+        required_value: Value<String>,
+        #[tf(required)]
+        required_plain: String,
+        #[tf(computed)]
+        computed: ValueMap<'a, String>,
+    }
+    for (name, attribute) in Schema::of::<Defaults>().block.attributes {
+        let expected = match name.as_str() {
+            "computed" => AttributeConstraint::Computed,
+            "optional_secret" => AttributeConstraint::OptionalWriteOnly,
+            "required_secret" => AttributeConstraint::RequiredWriteOnly,
+            name if name.starts_with("optional") => AttributeConstraint::Optional,
+            _ => AttributeConstraint::Required,
+        };
+        assert_eq!(attribute.constraint, expected, "{name}");
+    }
+}
+
+#[test]
+fn blocks() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Inner {
+        #[tf(block)]
+        port: Value<Port>,
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    struct Blocks {
+        #[tf(block)]
+        single: Inner,
+        #[tf(block)]
+        required: MaybeUnknown<Port>,
+        #[tf(block)]
+        optional: Value<Inner>,
+        #[tf(block)]
+        list: ValueList<Value<Inner>>,
+        #[tf(block)]
+        set: ValueSet<StructEmpty>,
+        #[tf(block)]
+        map: MaybeUnknown<HashMap<String, MaybeUnknown<Port>>>,
+        #[tf(block)]
+        boxed: Value<Box<Inner>>,
+        #[tf(block)]
+        boxes: ValueList<Box<Inner>>,
+    }
+    let blocks = Schema::of::<Blocks>().block.blocks;
+    assert!(matches!(blocks["single"], NestedBlock::Single(_)));
+    assert!(matches!(blocks["required"], NestedBlock::Single(_)));
+    assert!(matches!(blocks["optional"], NestedBlock::Optional(_)));
+    assert!(matches!(blocks["list"], NestedBlock::List(_)));
+    assert!(matches!(blocks["set"], NestedBlock::Set(_)));
+    assert!(matches!(blocks["map"], NestedBlock::Map(_)));
+    assert!(matches!(blocks["boxed"], NestedBlock::Optional(_)));
+    assert!(matches!(blocks["boxes"], NestedBlock::List(_)));
+}
+
+#[derive(Debug, Clone, PartialEq, Schema)]
+struct Leaf {
+    even: Value<Even>,
+}
+
+#[track_caller]
+fn json_round_trip<T: Serialize + DeserializeOwned>(json: serde_json::Value) -> T {
+    let value = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&value).unwrap(), json);
+    value
+}
+
+#[track_caller]
+fn round_trip<T: Debug + PartialEq + Serialize + DeserializeOwned>(value: T, encoded: &[u8]) {
+    assert_eq!(rmp_serde::to_vec_named(&value).unwrap(), encoded);
+    assert_eq!(rmp_serde::from_slice::<T>(encoded).unwrap(), value);
+}
+
+#[test]
+fn optional_block() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Optional {
+        #[tf(block)]
+        port: Value<Port>,
+    }
+    let port = Port {
+        number: Value::Value(1),
+        r#type: None,
+    };
+    let encoded = [
+        &[0x91, 0x82, 0xa6][..],
+        b"number",
+        &[1, 0xa4],
+        b"type",
+        &[0xc0],
+    ]
+    .concat();
+    for (value, encoded) in [
+        (Value::Value(port), &encoded[..]),
+        (Value::Null, &[0x90]),
+        (Value::Unknown, &[0xc7, 0, 0]),
+    ] {
+        let state = Optional { port: value };
+        let encoded = [&[0x81, 0xa4][..], b"port", encoded].concat();
+        round_trip(state, &encoded);
+    }
+    // Null, and too many blocks
+    let decode = |json| serde_json::from_value::<Optional>(json);
+    assert_eq!(decode(json!({"port": null})).unwrap().port, Value::Null);
+    assert_eq!(
+        decode(json!({"port": [null, null]}))
+            .unwrap_err()
+            .to_string(),
+        "Try to store multiple elements in a single Value"
+    );
+}
+
+#[test]
+fn residual() {
+    let null = Some(Value::Null);
+    let unknown = Some(Value::Unknown);
+    assert_eq!(1.residual(), None);
+    assert_eq!(vec![Value::<i64>::Null].residual(), None);
+    assert_eq!(Value::Value(1).residual(), None);
+    assert_eq!(Value::<i64>::Null.residual(), null);
+    assert_eq!(Value::<i64>::Unknown.residual(), unknown);
+    assert_eq!(MaybeUnknown::Value(1).residual(), None);
+    assert_eq!(MaybeUnknown::<i64>::Unknown.residual(), unknown);
+    assert_eq!(None::<i64>.residual(), null);
+    assert_eq!(ValueAny::Bool(true).residual(), None);
+    assert_eq!(ValueAny::Unknown.residual(), unknown);
+    // The content itself might have no content
+    assert_eq!(Value::Value(None::<i64>).residual(), null);
+    assert_eq!(Some(Box::new(ValueAny::Unknown)).residual(), unknown);
+}
+
+#[test]
+fn required() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct State {
+        value: MaybeUnknown<i64>,
+    }
+    for (value, encoded) in [
+        (MaybeUnknown::Value(1), &[1][..]),
+        (MaybeUnknown::Unknown, &[0xc7, 0, 0]),
+    ] {
+        let state = State { value };
+        let encoded = [&[0x81, 0xa5][..], b"value", encoded].concat();
+        round_trip(state, &encoded);
+    }
+    let mut diags = Diagnostics::default();
+    let raw = RawValue::Json(br#"{"value": null}"#.to_vec());
+    assert_eq!(raw.deserialize::<State>(&mut diags), None);
+    assert!(diags.errors[0].summary.starts_with("the value is required"));
+    assert_eq!(diags.errors[0].attribute, AttributePath::new("value"));
+}
+
+/// All the Terraform types have a name, including the ones that are usual Rust types
+#[test]
+fn native_types() {
+    use types::{Bool, List, Number, Tuple};
+    type Values = Tuple<(types::String, List<Bool>, Tuple<(Number, Bool)>)>;
+
+    let expected = AttributeType::Tuple(vec![
+        AttributeType::String,
+        AttributeType::List(AttributeType::Bool.into()),
+        AttributeType::Tuple(vec![AttributeType::Number, AttributeType::Bool]),
+    ]);
+    assert_eq!(Values::attribute_type(), expected);
+    assert_eq!(
+        <(String, Vec<bool>, (f64, bool))>::attribute_type(),
+        expected
+    );
+}
+
+#[test]
+fn no_name_conflict() {
+    // Names that are likely to be used by the generated code
+    macro_rules! check {
+        ($($name:ident)*) => {
+            $({
+                #[derive(Debug, PartialEq, Schema)]
+                struct $name<'de> {
+                    state: ValueString<'de>,
+                    serializer: Value<i64>,
+                    map: Value<i64>,
+                    index: Value<i64>,
+                    field0: Value<i64>,
+                }
+                let json = json!({"state": "a", "serializer": 1, "map": 2, "index": 3, "field0": 4});
+                let _: $name = json_round_trip(json);
+            })*
+        };
+    }
+    check!(A D S T Visitor);
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Serialize, Deserialize)]
+struct Even(i64);
+impl ValueLike for Even {
+    type Type = types::Number;
+
+    fn description() -> Description {
+        Description::markdown("Even number")
+    }
+
+    fn validate(&self, diags: &mut Diagnostics, path: AttributePath) {
+        if self.0 % 2 != 0 {
+            diags.error_short("odd", path);
+        }
+    }
+}
+
+fn errors(value: &impl ValueLike) -> Vec<Diagnostic> {
+    let mut diags = Diagnostics::default();
+    value.validate(&mut diags, AttributePath::root());
+    diags.errors
+}
+
+fn error_paths(value: &impl ValueLike) -> Vec<String> {
+    let errors = errors(value).into_iter();
+    errors.map(|error| error.attribute.to_string()).collect()
+}
+
+/// Check the path and the summary of the validation errors
+#[track_caller]
+fn check_errors(value: &impl ValueLike, expected: &[(&str, &str)]) {
+    let errors = errors(value).into_iter();
+    let errors: Vec<_> = errors
+        .map(|error| (error.attribute.to_string(), error.summary))
+        .collect();
+    let errors: Vec<_> = errors
+        .iter()
+        .map(|(path, summary)| (&**path, &**summary))
+        .collect();
+    assert_eq!(errors, expected);
+}
+
+#[test]
+fn validate() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Tree {
+        #[tf(rename = "renamed")]
+        value: MaybeUnknown<Even>,
+        list: ValueList<Value<Leaf>>,
+        set: Value<BTreeSet<Value<Even>>>,
+        map: Value<BTreeMap<IpAddr, Value<Even>>>,
+        tuple: Value<(Value<i64>, Value<Even>)>,
+        #[tf(write_only)]
+        secret: Value<Box<Even>>,
+        #[tf(optional, type = types::Dynamic)]
+        custom: serde_json::Value,
+        #[tf(block)]
+        single: Leaf,
+        #[tf(block)]
+        maybe: Value<Leaf>,
+        #[tf(block)]
+        many: ValueList<Leaf>,
+    }
+    let paths = |tree| error_paths(&serde_json::from_value::<Tree>(tree).unwrap());
+    let tree = |n: i64| {
+        json!({
+            "renamed": n, "list": [null, {"even": n}], "set": [n], "map": {"::1": n},
+            "tuple": [1, n], "secret": n, "custom": n, "single": {"even": n},
+            "maybe": [{"even": n}], "many": [{"even": 0}, {"even": n}],
+        })
+    };
+    assert_eq!(paths(tree(2)), [""; 0]);
+    assert_eq!(
+        paths(tree(1)),
+        [
+            "renamed",
+            "list[1].even",
+            "set",
+            "map[\"::1\"]",
+            "tuple[1]",
+            "secret",
+            "single.even",
+            "maybe[0].even",
+            "many[1].even",
+        ]
+    );
+}
+
+#[test]
+fn descriptions() {
+    /// From the structure
+    #[derive(Debug, PartialEq, Schema)]
+    struct Nested {
+        x: Value<i64>,
+    }
+    /// Ignored
+    #[derive(Debug, PartialEq, Schema)]
+    #[tf(description = "Replaced")]
+    struct Described {
+        /// From the *field*
+        field: Value<Nested>,
+        fallback: ValueList<Value<Nested>>,
+        custom: Value<Even>,
+        none: Value<i64>,
+        /// Ignored
+        #[tf(description = concat!("Repl", "aced"))]
+        replaced: Value<i64>,
+        /// Before
+        #[doc = include_str!("../../LICENSE")]
+        included: Value<i64>,
+        #[tf(block)]
+        block: Value<Nested>,
+        #[tf(block, description = "Replaced")]
+        replaced_block: Value<Nested>,
+    }
+    let block = Schema::of::<Described>().block;
+    assert_eq!(block.description, Description::markdown("Replaced"));
+    let included = format!("Before\n{}", include_str!("../../LICENSE").trim_end());
+    for (name, expected) in [
+        ("field", "From the *field*"),
+        ("fallback", "From the structure"),
+        ("custom", "Even number"),
+        ("none", ""),
+        ("replaced", "Replaced"),
+        ("included", &included),
+    ] {
+        let description = &block.attributes[name].description;
+        assert_eq!(description.content, expected, "{name}");
+    }
+    for (name, expected) in [
+        ("block", "From the structure"),
+        ("replaced_block", "Replaced"),
+    ] {
+        let NestedBlock::Optional(block) = &block.blocks[name] else {
+            panic!("{name}");
+        };
+        assert_eq!(block.description.content, expected, "{name}");
+    }
+}
+
+#[test]
+fn validate_functions() {
+    fn seen<T: Debug + ?Sized>(value: &T, diags: &mut Diagnostics, path: AttributePath) {
+        diags.error_short(format!("{value:?}"), path);
+    }
+    fn slice(value: &[i64], diags: &mut Diagnostics, path: AttributePath) {
+        seen(value, diags, path);
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    #[tf(validate = seen)]
+    struct Leaf {
+        #[tf(rename = "renamed", validate = seen, validate = seen)]
+        value: Value<Even>,
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    struct Tree {
+        #[tf(required, validate = slice)]
+        list: Vec<i64>,
+        #[tf(optional, type = types::Dynamic, validate = seen)]
+        custom: serde_json::Value,
+        #[tf(block, validate = |_: &_, diags: &mut Diagnostics, path| diags.error_short("closure", path))]
+        maybe: Value<Leaf>,
+    }
+    let check = |tree, expected: &[_]| {
+        check_errors(&serde_json::from_value::<Tree>(tree).unwrap(), expected);
+    };
+    // The functions also see the null values, but a block that is absent has no content to validate
+    check(
+        json!({"list": [1], "custom": null, "maybe": []}),
+        &[("list", "[1]"), ("custom", "Null"), ("maybe", "closure")],
+    );
+    check(
+        json!({"list": [], "custom": null, "maybe": [{"renamed": 1}]}),
+        &[
+            ("maybe[0].renamed", "odd"),
+            ("maybe[0].renamed", "Even(1)"),
+            ("maybe[0].renamed", "Even(1)"),
+            ("maybe[0]", "Leaf { value: Even(1) }"),
+            ("list", "[]"),
+            ("custom", "Null"),
+            ("maybe", "closure"),
+        ],
+    );
+}
+
+#[test]
+fn generic() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Attributes<T, U> {
+        value: Value<T>,
+        list: ValueList<Value<U>>,
+        fixed: Value<i64>,
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    struct Blocks<'a, T, U: Clone, const N: usize>
+    where
+        T: Debug,
+    {
+        name: ValueString<'a>,
+        #[tf(block)]
+        maybe: Value<T>,
+        #[tf(block)]
+        many: ValueList<U>,
+        #[tf(optional, type = types::Dynamic)]
+        custom: Option<T>,
+    }
+
+    type Inner = Attributes<Even, Leaf>;
+    type Outer<'a> = Blocks<'a, Inner, Leaf, 1>;
+    let AttributeType::AttributeSingle(attributes) = Inner::attribute_type() else {
+        panic!("not a structure");
+    };
+    assert_eq!(attributes["value"].attr_type, AttributeType::Number);
+    let blocks = Schema::of::<Outer>().block.blocks;
+    assert!(
+        matches!(&blocks["maybe"], NestedBlock::Optional(block) if block.attributes == attributes)
+    );
+    assert!(matches!(blocks["many"], NestedBlock::List(_)));
+
+    let inner = json!({"value": 1, "list": [{"even": 3}], "fixed": 4});
+    let json = json!({"name": "a", "maybe": [inner], "many": [{"even": 5}], "custom": null});
+    let value: Outer = json_round_trip(json);
+    assert_eq!(
+        error_paths(&value),
+        ["maybe[0].value", "maybe[0].list[0].even", "many[0].even"]
+    );
+}
+
+/// More fields than what a tuple supports
+#[test]
+fn many_fields() {
+    macro_rules! check {
+        ($($name:ident)*) => {
+            #[derive(Debug, PartialEq, Schema)]
+            struct Many {
+                $($name: Value<Even>,)*
+                #[tf(block)]
+                block: Value<Leaf>,
+            }
+            let names = [$(stringify!($name)),*];
+            let attributes = Schema::of::<Many>().block.attributes;
+            assert_eq!(attributes.len(), names.len());
+            assert!(names.iter().all(|name| attributes.contains_key(*name)));
+
+            let value = Many {
+                $($name: Value::Value(Even(1)),)*
+                block: Value::Value(Leaf { even: Value::Value(Even(1)) }),
+            };
+            assert_eq!(error_paths(&value), [&names[..], &["block[0].even"]].concat());
+        };
+    }
+    check!(a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 c0 c1 c2 c3 c4 c5 c6 c7 c8 c9 d0 d1 d2 d3);
+}
+
+/// Custom types whose Terraform type has a content
+#[test]
+fn borrowed_type() {
+    struct Ports(Vec<Port>);
+    impl ValueLike for Ports {
+        type Type = types::List<Port>;
+    }
+    struct Renamed;
+    impl ValueLike for Renamed {
+        type Type = types::Struct<Port>;
+
+        fn description() -> Description {
+            Description::markdown("Renamed")
+        }
+    }
+    assert_eq!(Ports(vec![]).0.len(), 0);
+    assert_eq!(Ports::attribute_type(), Vec::<Port>::attribute_type());
+    let expected = Block {
+        description: Description::markdown("Renamed"),
+        ..Port::block()
+    };
+    assert_eq!(<Value<Renamed>>::block(), expected);
+}
+
+#[test]
+fn tuple_struct() {
+    /// A pair
+    #[derive(Debug, PartialEq, Schema)]
+    #[tf(validate = pair)]
+    struct Pair<'a, T>(#[tf(validate = even)] Value<Even>, Value<&'a str>, Value<T>);
+    fn even(_: &Value<Even>, diags: &mut Diagnostics, path: AttributePath) {
+        diags.error_short("member", path);
+    }
+    fn pair<T>(_: &Pair<T>, diags: &mut Diagnostics, path: AttributePath) {
+        diags.error_short("pair", path);
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    struct State<'a> {
+        #[tf(borrow)]
+        pair: Value<Pair<'a, Port>>,
+    }
+
+    let attribute = &Schema::of::<State>().block.attributes["pair"];
+    assert_eq!(attribute.attr_type, <(Even, &str, Port)>::attribute_type());
+    assert_eq!(attribute.description.content, "A pair");
+
+    let json = json!({"pair": [1, "a", {"number": 2, "type": null}]});
+    let data = serde_json::to_string(&json).unwrap();
+    let state: State = serde_json::from_str(&data).unwrap();
+    assert_eq!(serde_json::to_value(&state).unwrap(), json);
+    let data = rmp_serde::to_vec_named(&state).unwrap();
+    assert_eq!(rmp_serde::from_slice::<State>(&data).unwrap(), state);
+    check_errors(
+        &state,
+        &[("pair[0]", "odd"), ("pair[0]", "member"), ("pair", "pair")],
+    );
+    assert!(serde_json::from_str::<State>(r#"{"pair": [1, "a"]}"#).is_err());
+}
+
+/// A structure with only one unnamed field is transparent
+#[test]
+fn newtype() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Wrapped<T>(#[tf(validate = seen)] T);
+    fn seen<T>(_: &T, diags: &mut Diagnostics, path: AttributePath) {
+        diags.error_short("seen", path);
+    }
+    /// Replaced
+    #[derive(Debug, PartialEq, Schema)]
+    struct Ports(Value<Vec<Value<Port>>>);
+    #[derive(Debug, PartialEq, Schema)]
+    struct State {
+        number: Wrapped<Value<Even>>,
+        ports: Ports,
+        #[tf(block)]
+        block: Wrapped<Value<Port>>,
+    }
+
+    let block = Schema::of::<State>().block;
+    let number = &block.attributes["number"];
+    assert_eq!(number.attr_type, AttributeType::Number);
+    assert_eq!(number.constraint, AttributeConstraint::Optional);
+    assert_eq!(number.description.content, "Even number");
+    let ports = &block.attributes["ports"];
+    assert_eq!(ports.attr_type, Vec::<Port>::attribute_type());
+    assert_eq!(ports.description.content, "Replaced");
+    assert_eq!(block.blocks["block"], NestedBlock::Optional(Port::block()));
+
+    let port = json!({"number": 2, "type": null});
+    let json = json!({"number": 1, "ports": [port], "block": [port]});
+    let state: State = json_round_trip(json);
+    check_errors(
+        &state,
+        &[("number", "odd"), ("number", "seen"), ("block[0]", "seen")],
+    );
+    assert_eq!(
+        Wrapped(Value::<i64>::Unknown).residual(),
+        Some(Value::Unknown)
+    );
+}
+
+#[test]
+fn large_tuple() {
+    type Even4 = (Even, Even, Even, Even);
+    type Large = (
+        Even,
+        Even,
+        Even,
+        Even,
+        Even,
+        Even,
+        Even,
+        Even,
+        Even,
+        Even,
+        Even,
+        Even,
+        Even,
+        Even,
+        Even,
+        Even4,
+    );
+    let AttributeType::Tuple(members) = Large::attribute_type() else {
+        panic!("not a tuple");
+    };
+    assert_eq!(members.len(), 16);
+    assert_eq!(members[15], Even4::attribute_type());
+}
+
+/// Structure without the derive macro
+#[test]
+fn manual_struct() {
+    struct Manual<T, B> {
+        value: Value<T>,
+        pair: Value<(Value<T>, Value<Even>)>,
+        block: Value<B>,
+    }
+    impl<T: AttributeLike, B: BlockLike> ValueLike for Manual<T, B> {
+        type Type = types::StructWithBlocks<Self>;
+
+        fn validate(&self, diags: &mut Diagnostics, path: AttributePath) {
+            self.validate_fields(diags, &path);
+            diags.error_short("manual", path);
+        }
+    }
+    impl<T: AttributeLike, B: BlockLike> StructType for Manual<T, B> {
+        fn fields<V: FieldVisitor<Self>>(visitor: V) {
+            visitor
+                .attribute(optional("value"), |manual| &manual.value)
+                .attribute(optional("pair"), |manual| &manual.pair)
+                .block(BlockInfo::new("block"), |manual| &manual.block);
+        }
+    }
+
+    let block = Schema::of::<Manual<Even, Leaf>>().block;
+    assert_eq!(block.attributes["value"].attr_type, AttributeType::Number);
+    assert!(matches!(block.blocks["block"], NestedBlock::Optional(_)));
+    let odd = || Value::Value(Even(1));
+    let value = Manual {
+        value: odd(),
+        pair: Value::Value((Value::Null, odd())),
+        block: Value::Value(Leaf { even: odd() }),
+    };
+    check_errors(
+        &value,
+        &[
+            ("value", "odd"),
+            ("pair[1]", "odd"),
+            ("block[0].even", "odd"),
+            ("", "manual"),
+        ],
+    );
+}
+
+fn optional(name: &'static str) -> AttributeInfo {
+    AttributeInfo::new(name, AttributeConstraint::Optional)
+}
+
+macro_rules! invalid_struct {
+    ($($test:ident: $message:literal, $attribute:ty, $block:ty, $name:literal;)*) => {
+        $(#[test]
+        #[should_panic(expected = $message)]
+        fn $test() {
+            struct Invalid($attribute, $block);
+            impl ValueLike for Invalid {
+                type Type = types::StructWithBlocks<Self>;
+            }
+            impl StructType for Invalid {
+                fn fields<V: FieldVisitor<Self>>(visitor: V) {
+                    visitor
+                        .attribute(optional("a"), |value| &value.0)
+                        .block(BlockInfo::new($name), |value| &value.1);
+                }
+            }
+            Schema::of::<Invalid>();
+        })*
+    };
+}
+invalid_struct! {
+    duplicate_name: "the field `a` is declared twice", Value<Even>, Value<Leaf>, "a";
+    bad_name: "the name `Bad-Name` can only have", Value<Even>, Value<Leaf>, "Bad-Name";
+    null_attribute: "the attribute `a` can be null", MaybeUnknown<Even>, Value<Leaf>, "b";
+    unknown_blocks: "the blocks `b` can be unknown", Value<Even>, Vec<Leaf>, "b";
+}
+
+/// A public structure can have a field whose type is private
+#[test]
+fn terraform_types() {
+    mod public {
+        use super::*;
+
+        #[derive(Schema)]
+        struct Private {
+            /// Lost in an object
+            name: MaybeUnknown<String>,
+            ports: Value<Vec<Value<u16>>>,
+        }
+
+        #[derive(Schema)]
+        pub struct Public {
+            private: Value<Private>,
+            #[tf(optional, type = types::List<types::Object<Private>>)]
+            objects: Value<Vec<Private>>,
+            #[tf(optional, type = types::Map<types::Dynamic>)]
+            any: serde_json::Value,
+            #[tf(block)]
+            block: Value<Private>,
+        }
+    }
+
+    let attributes = Schema::of::<public::Public>().block.attributes;
+    let ports = AttributeType::List(AttributeType::Number.into());
+    let object = AttributeType::Object(map! {
+        "name" => AttributeType::String,
+        "ports" => ports
+    });
+    assert_eq!(
+        attributes["objects"].attr_type,
+        AttributeType::List(object.into())
+    );
+    assert_eq!(
+        attributes["any"].attr_type,
+        AttributeType::Map(AttributeType::Any.into())
+    );
+}
+
+#[test]
+fn nested_attributes_have_no_type() {
+    let attribute = |attr_type| Attribute {
+        attr_type,
+        ..Default::default()
+    };
+    let inner = HashMap::from([("inner".to_string(), attribute(AttributeType::String))]);
+    let converted = super::cvt_attributes_tf6(&HashMap::from([(
+        "outer".to_string(),
+        attribute(AttributeType::AttributeSingle(inner)),
+    )]));
+
+    assert!(converted[0].r#type.is_empty());
+    let nested = converted[0].nested_type.as_ref().unwrap();
+    assert_eq!(nested.attributes[0].r#type, b"\"string\"");
+    assert!(nested.attributes[0].nested_type.is_none());
+}

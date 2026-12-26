@@ -10,6 +10,9 @@ repository = "https://github.com/aneoconsulting/tf-provider"
 rust-version = "1.88"
 version = "0.3.0"
 
+[workspace]
+members = ["tf-provider-derive"]
+
 [profile.release]
 strip = "debuginfo"
 
@@ -28,6 +31,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json = "1.0"
 serde_path_to_error = "0.1"
+tf-provider-derive = { version = "=0.3.0", path = "tf-provider-derive" }
 time = "0.3"
 tokio = { version = "1.48", features = ["signal"] }
 tokio-stream = { version = "0.1", features = ["net"] }
