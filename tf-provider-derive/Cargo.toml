@@ -1,0 +1,17 @@
+[package]
+authors = ["Florian Lemaitre <flemaitre@aneo.fr>"]
+description = "Derive macros for tf-provider"
+edition = "2024"
+license = "Apache-2.0"
+name = "tf-provider-derive"
+repository = "https://github.com/aneoconsulting/tf-provider"
+rust-version = "1.88"
+version = "0.3.0"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0"
+quote = "1.0"
+syn = { version = "3.0", features = ["full"] }

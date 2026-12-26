@@ -54,6 +54,74 @@ pub enum Value<T> {
     Unknown,
 }
 
+/// Value that is never null, but can be unknown
+///
+/// It is meant for the required attributes, whose value may come from a resource that is not created yet.
+///
+/// Decoding fails if the value is null.
+/// In particular, the required attributes are null when a resource that has just been imported is read,
+/// unless [`Resource::import`](crate::Resource::import) sets them.
+/// In that case, use [`Value`] instead, with the constraint `#[tf(required)]`.
+#[derive(Copy, Clone, PartialEq, PartialOrd, Eq, Ord, Hash, Serialize)]
+#[serde(untagged)]
+pub enum Required<T> {
+    /// Value is present
+    Value(T),
+    /// Value is unknown
+    #[serde(serialize_with = "serde_unknown::serialize")]
+    Unknown,
+}
+
+impl<T> Required<T> {
+    /// Check if the value is unknown
+    #[inline]
+    pub const fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown)
+    }
+
+    /// Converts from `&Required<T>` to `Value<&T>`
+    #[inline]
+    pub const fn as_value(&self) -> Value<&T> {
+        match self {
+            Self::Value(value) => Value::Value(value),
+            Self::Unknown => Value::Unknown,
+        }
+    }
+}
+
+impl<T: Debug> Debug for Required<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.as_value().fmt(f)
+    }
+}
+
+impl<T> From<T> for Required<T> {
+    #[inline]
+    fn from(value: T) -> Self {
+        Self::Value(value)
+    }
+}
+
+impl<T> From<Required<T>> for Value<T> {
+    #[inline]
+    fn from(value: Required<T>) -> Self {
+        match value {
+            Required::Value(value) => Self::Value(value),
+            Required::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Required<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Value::deserialize(deserializer)? {
+            Value::Value(value) => Ok(Self::Value(value)),
+            Value::Null => Err(serde::de::Error::custom("the value is required")),
+            Value::Unknown => Ok(Self::Unknown),
+        }
+    }
+}
+
 /// Value whose type is not known in advance
 #[derive(Clone, PartialEq, Eq, Default, Serialize)]
 #[serde(untagged)]
