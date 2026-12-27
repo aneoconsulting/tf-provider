@@ -72,6 +72,13 @@ use crate::{AttributePath, Diagnostics};
 /// This is the usual [`String`](std::string::String) under another name: both can be used.
 pub type String = std::string::String;
 
+/// Value that is sent along with its type
+///
+/// Only [`value::Dynamic`](crate::value::Dynamic), and the types that contain it, can have this type:
+/// nothing else sends the type of the value. This is why the option `type` of the derive macro refuses it.
+#[doc(inline)]
+pub use crate::value::Dynamic;
+
 /// `number` of Terraform: an integer, or a floating-point number
 pub struct Number;
 
@@ -79,9 +86,6 @@ pub struct Number;
 ///
 /// This is the usual [`bool`] under another name: both can be used.
 pub type Bool = bool;
-
-/// `dynamic` of Terraform: a value of any type, that is only known at runtime
-pub struct Dynamic;
 
 /// Structure `T` that only has attributes: it can be used as an attribute, or as a block
 pub struct Struct<T>(PhantomData<T>);
@@ -208,12 +212,12 @@ impl<S> FieldVisitor<'_, S> {
     ///
     /// #[derive(Schema)]
     /// struct Request {
-    ///     #[tf(optional, type = types::Dynamic)]
-    ///     body: serde_json::Value,
+    ///     #[tf(optional, type = types::Map<types::String>)]
+    ///     headers: serde_json::Value,
     /// }
     ///
-    /// let body = &Schema::of::<Request>().block.attributes["body"];
-    /// assert_eq!(body.attr_type, AttributeType::Any);
+    /// let headers = &Schema::of::<Request>().block.attributes["headers"];
+    /// assert_eq!(headers.attr_type, AttributeType::Map(AttributeType::String.into()));
     /// ```
     ///
     /// The Rust type must be serialized as the Terraform type: the library cannot check it.

@@ -19,9 +19,9 @@
 use super::{
     AttributeConstraint, AttributeLike, BlockLike, ValueLike,
     shape::{Of, Shape, Structure},
-    types::{Bool, Dynamic, List, Map, Number, Object, Set, Struct, StructType, StructWithBlocks},
+    types::{Bool, List, Map, Number, Object, Set, Struct, StructType, StructWithBlocks},
 };
-use crate::utils::tuple_sizes;
+use crate::{utils::tuple_sizes, value::Dynamic};
 
 /// Terraform type, that is only implemented by the types of the module [`types`](super::types)
 #[diagnostic::on_unimplemented(
@@ -77,6 +77,9 @@ pub trait IsTuple {
 #[expect(unnameable_types, reason = "sealed")]
 pub trait NoBlocks {}
 
+/// Terraform type of [`ValueAny`](crate::value::ValueAny), that can only be used inside a dynamic value
+pub struct Untyped;
+
 // The Terraform types are also values, to be used inside each other: `List<Number>`
 macro_rules! terraform_type {
     ($([$($generic:ident: $bound:ident)?] $type:ty => $shape:expr;)*) => {
@@ -91,7 +94,7 @@ macro_rules! terraform_type {
 
 terraform_type! {
     [] Number => Shape::Number;
-    [] Dynamic => Shape::Dynamic;
+    [] Untyped => Shape::Untyped;
     [T: ValueLike] List<T> => Shape::List(&Of::<T>::ELEMENT);
     [T: ValueLike] Set<T> => Shape::Set(&Of::<T>::ELEMENT);
     [T: ValueLike] Map<T> => Shape::Map(&Of::<T>::ELEMENT);
@@ -100,12 +103,15 @@ terraform_type! {
     [T: StructType] Object<T> => Shape::Structure(Structure::new::<T>(true));
 }
 
-// Aliases of Rust types
+// Rust types that are their own Terraform type
 impl Type for String {
     const SHAPE: Shape = Shape::String;
 }
 impl Type for Bool {
     const SHAPE: Shape = Shape::Bool;
+}
+impl<T: ValueLike> Type for Dynamic<T> {
+    const SHAPE: Shape = Shape::Dynamic(&Of::<T>::ELEMENT);
 }
 
 macro_rules! tuple_type {
@@ -127,7 +133,8 @@ tuple_sizes!(tuple_type);
 impl AsAttribute for String {}
 impl AsAttribute for Number {}
 impl AsAttribute for Bool {}
-impl AsAttribute for Dynamic {}
+impl AsAttribute for Untyped {}
+impl<T: AttributeLike> AsAttribute for Dynamic<T> {}
 impl<T: AttributeLike> AsAttribute for List<T> {}
 impl<T: AttributeLike> AsAttribute for Set<T> {}
 impl<T: AttributeLike> AsAttribute for Map<T> {}
@@ -165,4 +172,9 @@ pub const fn default_constraint<T: ValueLike>() -> AttributeConstraint {
     } else {
         AttributeConstraint::Required
     }
+}
+
+/// Is there a value inside that must be sent with its type
+pub const fn has_dynamic<T: ValueLike>() -> bool {
+    Of::<T>::ELEMENT.shape.has_dynamic()
 }

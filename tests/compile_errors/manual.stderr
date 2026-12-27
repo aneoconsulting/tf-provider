@@ -6,14 +6,14 @@ error[E0277]: `u16` is not a Terraform type
    |
    = note: use one of `tf_provider::schema::types`, like `Number`, or the one of another type: `<T as ValueLike>::Type`
    = help: the following other types implement trait `schema::sealed::Type`:
-             Dynamic
+             Dynamic<T>
              Struct<T>
              StructWithBlocks<T>
              bool
+             schema::sealed::Untyped
              std::string::String
              tf_provider::schema::types::List<T>
              tf_provider::schema::types::Map<T>
-             tf_provider::schema::types::Number
            and $N others
 note: required by a bound in `tf_provider::schema::ValueLike::Type`
   --> src/schema/value_like.rs

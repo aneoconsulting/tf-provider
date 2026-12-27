@@ -40,10 +40,10 @@ fn or_null<'a>(data: &'a [u8], null: &'a [u8]) -> &'a [u8] {
 }
 
 /// Message of a decoding error, and the attribute where it occured
-type DecodeError = (AttributePath, String);
+pub(crate) type DecodeError = (AttributePath, String);
 
 /// Decode a value, and locate the error if any
-fn decode<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
+pub(crate) fn decode<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
     seed: S,
     deserializer: D,
 ) -> Result<S::Value, DecodeError> {
@@ -64,6 +64,17 @@ fn decode<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
         }
         (attribute, error.to_string())
     })
+}
+
+/// Encode a value like Terraform does in Message Pack
+pub(crate) fn to_vec<T: Serialize>(value: &T) -> Result<Vec<u8>, rmp_serde::encode::Error> {
+    let mut data = Vec::new();
+    // Terraform expects the same representation as in JSON
+    let mut serializer = rmp_serde::Serializer::new(&mut data)
+        .with_struct_map()
+        .with_human_readable();
+    value.serialize(&mut serializer)?;
+    Ok(data)
 }
 
 /// Report the decoding error on the attribute where it occured
@@ -186,16 +197,10 @@ impl RawValue {
     where
         T: Serialize,
     {
-        let mut data = Vec::new();
-        // Terraform expects the same representation as in JSON
-        let mut serializer = rmp_serde::Serializer::new(&mut data)
-            .with_struct_map()
-            .with_human_readable();
-        value
-            .serialize(&mut serializer)
+        to_vec(value)
+            .map(Self::MessagePack)
             .map_err(|err| diags.root_error_short(err.to_string()))
-            .ok()?;
-        Some(Self::MessagePack(data))
+            .ok()
     }
 }
 

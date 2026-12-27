@@ -9,3 +9,15 @@ error[E0080]: evaluation of constant value failed
    |
 14 |     field: Vec<i64>,
    |            ^^^ evaluation panicked: an optional, computed, or write-only attribute can be null: wrap the type in a `Value`
+
+error[E0080]: evaluation of constant value failed
+  --> tests/compile_errors/values.rs:19:27
+   |
+19 |     #[tf(optional, type = types::Dynamic)]
+   |                           ^^^^^ evaluation panicked: a dynamic value is sent with its type: use `value::Dynamic` for the field, instead of the option `type`
+
+error[E0080]: evaluation of constant value failed
+  --> tests/compile_errors/values.rs:25:27
+   |
+25 |     #[tf(optional, type = types::Map<types::Dynamic>)]
+   |                           ^^^^^ evaluation panicked: a dynamic value is sent with its type: use `value::Dynamic` for the field, instead of the option `type`

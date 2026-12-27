@@ -152,9 +152,17 @@ impl FieldOptions {
         .map_err(|message| Error::new(field.span(), message))
     }
 
-    /// Check that the type `ty` of the field can be null if the attribute can
-    fn check_null(&self, ty: &TokenStream) -> TokenStream {
-        if self.attr_type.is_some() || !(self.optional || self.computed || self.write_only) {
+    /// Check the type `ty` of the attribute, which is the one of the option `type` if there is one
+    ///
+    /// It must be possible to send it, and it can be null if the attribute can.
+    fn check_type(&self, ty: &TokenStream) -> TokenStream {
+        if self.attr_type.is_some() {
+            let message = "a dynamic value is sent with its type: use `value::Dynamic` for the field, instead of the option `type`";
+            return quote_spanned! {ty.span()=>
+                assert!(!::tf_provider::__private::has_dynamic::<#ty>(), #message);
+            };
+        }
+        if !(self.optional || self.computed || self.write_only) {
             return TokenStream::new();
         }
         let message = "an optional, computed, or write-only attribute can be null: wrap the type in a `Value`";
@@ -251,6 +259,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
     let mut validate = Vec::new();
     let mut value_bounds: Vec<WherePredicate> = Vec::new();
     let mut block_bounds: Vec<WherePredicate> = Vec::new();
+    let mut attributes: Vec<&Type> = Vec::new();
 
     for field in &data.fields {
         let mut parse = || {
@@ -268,11 +277,12 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             let mut decoded = quote!(__map.next_value::<#ty>()?);
             // The errors are attached to the field
             let span = ty.span().resolved_at(Span::call_site());
+            let checked = opts.attr_type.as_ref().unwrap_or(ty);
             if is_generic {
-                generic_checks.push(opts.check_null(&quote!(#ty)));
+                generic_checks.push(opts.check_type(&quote!(#checked)));
             } else {
-                checks.extend(immediate_check(&input.generics, ty, |ty| {
-                    opts.check_null(ty)
+                checks.extend(immediate_check(&input.generics, checked, |ty| {
+                    opts.check_type(ty)
                 }));
             }
             if opts.block {
@@ -294,6 +304,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     let __visitor = __visitor.block(#info, |__value| &__value.#ident);
                 });
             } else {
+                attributes.push(ty);
                 let constraint = opts.constraint(field)?;
                 let (sensitive, deprecated) = (opts.sensitive, opts.deprecated);
                 if opts.write_only {
@@ -440,7 +451,14 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 )
         }
     };
-    let serde = serde_impls(&input, &block_bounds, &borrowed, serialize, deserialize);
+    let serde = serde_impls(
+        &input,
+        &block_bounds,
+        &attributes,
+        &borrowed,
+        serialize,
+        deserialize,
+    );
 
     Ok(quote! {
         #(#checks)*
@@ -538,6 +556,7 @@ fn expand_tuple(
     let serde = serde_impls(
         input,
         &[],
+        &types,
         &borrowed,
         quote!(::tf_provider::__private::serde::Serialize::serialize(&#value, __serializer)),
         |_| {
@@ -594,12 +613,13 @@ fn value_like(
 fn serde_impls(
     input: &DeriveInput,
     bounds: &[WherePredicate],
+    attributes: &[&Type],
     borrowed: &[String],
     serialize: TokenStream,
     deserialize: impl FnOnce(&Generics) -> TokenStream,
 ) -> TokenStream {
     let ident = &input.ident;
-    let (ser_generics, de_generics) = serde_generics(&input.generics, bounds, borrowed);
+    let (ser_generics, de_generics) = serde_generics(&input.generics, bounds, attributes, borrowed);
     let deserialize = deserialize(&de_generics);
     let (_, ty_generics, _) = input.generics.split_for_impl();
     let (ser_impl, _, ser_where) = ser_generics.split_for_impl();
@@ -666,10 +686,16 @@ fn with_bounds(generics: &Generics, bounds: &[WherePredicate]) -> Generics {
 fn serde_generics(
     generics: &Generics,
     bounds: &[WherePredicate],
+    attributes: &[&Type],
     borrowed: &[String],
 ) -> (Generics, Generics) {
     let mut ser_generics = with_bounds(generics, bounds);
-    let mut de_generics = ser_generics.clone();
+    // The bounds of a field can be stronger than the ones of the parameters: `Dynamic<T>`
+    let attributes: Vec<WherePredicate> = attributes
+        .iter()
+        .map(|ty| parse_quote!(#ty: ::tf_provider::__private::serde::Deserialize<'__de>))
+        .collect();
+    let mut de_generics = with_bounds(&ser_generics, &attributes);
     let mut de = LifetimeParam::new(Lifetime::new("'__de", Span::call_site()));
     de.bounds.extend(
         generics

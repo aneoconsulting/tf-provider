@@ -35,7 +35,7 @@ use crate::{
         types::{self, AttributeInfo, BlockInfo, FieldVisitor, StructType},
     },
     value::{
-        self, MaybeUnknown, StructEmpty, Value, ValueAny, ValueList, ValueMap, ValueSet,
+        self, Dynamic, MaybeUnknown, StructEmpty, Value, ValueAny, ValueList, ValueMap, ValueSet,
         ValueString,
     },
 };
@@ -66,7 +66,7 @@ struct State<'a> {
     ports: ValueList<Value<Port>>,
     #[tf(optional, rename = "by_name")]
     named: ValueMap<'a, Port>,
-    #[tf(optional, type = types::Dynamic)]
+    #[tf(optional, type = types::List<types::String>)]
     custom: serde_json::Value,
     #[tf(block)]
     single: Port,
@@ -138,7 +138,7 @@ fn schema() {
                 "secret" => attribute(AttributeType::String, AttributeConstraint::RequiredWriteOnly, ""),
                 "ports" => attribute(AttributeType::AttributeList(port.clone()), AttributeConstraint::Optional, "Port of a rule"),
                 "by_name" => attribute(AttributeType::AttributeMap(port.clone()), AttributeConstraint::Optional, "Port of a rule"),
-                "custom" => attribute(AttributeType::Any, AttributeConstraint::Optional, ""),
+                "custom" => attribute(AttributeType::List(AttributeType::String.into()), AttributeConstraint::Optional, ""),
             },
             blocks: map! {
                 "single" => NestedBlock::Single(block("Port of a rule")),
@@ -251,9 +251,10 @@ fn default_constraint() {
     #[derive(Debug, PartialEq, Schema)]
     struct Defaults<'a> {
         optional: ValueString<'a>,
-        optional_any: ValueAny,
+        optional_any: Dynamic,
         optional_nested: Value<Port>,
-        optional_list: ValueList<ValueAny>,
+        optional_list: ValueList<Dynamic>,
+        required_any: Dynamic<MaybeUnknown<Vec<Value<Leaf>>>>,
         #[tf(write_only)]
         optional_secret: Value<String>,
         optional_plain: Option<Vec<i64>>,
@@ -600,7 +601,7 @@ fn validate() {
         tuple: Value<(Value<i64>, Value<Even>)>,
         #[tf(write_only)]
         secret: Value<Box<Even>>,
-        #[tf(optional, type = types::Dynamic)]
+        #[tf(optional, type = types::List<types::String>)]
         custom: serde_json::Value,
         #[tf(block)]
         single: Leaf,
@@ -704,7 +705,7 @@ fn validate_functions() {
     struct Tree {
         #[tf(required, validate = slice)]
         list: Vec<i64>,
-        #[tf(optional, type = types::Dynamic, validate = seen)]
+        #[tf(optional, type = types::List<types::String>, validate = seen)]
         custom: serde_json::Value,
         #[tf(block, validate = |_: &_, diags: &mut Diagnostics, path| diags.error_short("closure", path))]
         maybe: Value<Leaf>,
@@ -749,7 +750,7 @@ fn generic() {
         maybe: Value<T>,
         #[tf(block)]
         many: ValueList<U>,
-        #[tf(optional, type = types::Dynamic)]
+        #[tf(optional, type = types::List<types::String>)]
         custom: Option<T>,
     }
 
@@ -1022,7 +1023,7 @@ fn terraform_types() {
             private: Value<Private>,
             #[tf(optional, type = types::List<types::Object<Private>>)]
             objects: Value<Vec<Private>>,
-            #[tf(optional, type = types::Map<types::Dynamic>)]
+            #[tf(optional, type = types::Map<types::String>)]
             any: serde_json::Value,
             #[tf(block)]
             block: Value<Private>,
@@ -1041,7 +1042,7 @@ fn terraform_types() {
     );
     assert_eq!(
         attributes["any"].attr_type,
-        AttributeType::Map(AttributeType::Any.into())
+        AttributeType::Map(AttributeType::String.into())
     );
 }
 
@@ -1084,6 +1085,10 @@ invalid_type! {
     sensitive_in_object: "the attribute `password` cannot be sensitive", types::Object<Secret>;
     write_only_in_tuple: "the attribute `token` cannot be sensitive", (Even, Value<Token>);
     recursive: "Recursive", Recursive;
+    untyped: "`ValueAny` does not keep its type", ValueAny;
+    untyped_list: "`ValueAny` does not keep its type", Vec<ValueAny>;
+    sensitive_in_dynamic: "the attribute `password` cannot be sensitive", Dynamic<Vec<Secret>>;
+    sensitive_in_nested_dynamic: "the attribute `password` cannot be sensitive", Dynamic<Vec<Dynamic<Secret>>>;
 }
 
 #[test]
@@ -1246,4 +1251,28 @@ fn same_name() {
         panic!("not a structure");
     };
     assert_eq!(attributes["value"].attr_type, AttributeType::Number);
+}
+
+#[test]
+fn dynamic() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Tree {
+        even: Value<Even>,
+        children: ValueList<Value<Tree>>,
+        other: ValueAny,
+        nested: Dynamic<Value<Vec<Value<Tree>>>>,
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    struct State {
+        tree: Dynamic<Value<Tree>>,
+    }
+
+    let attribute = &Schema::of::<State>().block.attributes["tree"];
+    assert_eq!(attribute.attr_type, AttributeType::Any);
+    assert_eq!(attribute.constraint, AttributeConstraint::Optional);
+
+    let ty = json!(["object", {"children": ["tuple", [["object", {"even": "number"}]]]}]);
+    let json = json!({"tree": {"type": ty, "value": {"children": [{"even": 1}]}}});
+    let state: State = serde_json::from_value(json).unwrap();
+    check_errors(&state, &[("tree.children[0].even", "odd")]);
 }
