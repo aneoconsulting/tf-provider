@@ -2,7 +2,7 @@
 authors = ["Florian Lemaitre <flemaitre@aneo.fr>"]
 description = "Plugin framework for Terraform and ToFu"
 edition = "2024"
-include = ["**/*.rs", "Cargo.toml", "LICENSE", "README.md", "proto/*.proto"]
+include = ["**/*.rs", "Cargo.toml", "LICENSE", "README.md", "proto/*.proto", "!/tests/**"]
 license = "Apache-2.0"
 name = "tf-provider"
 readme = "README.md"
@@ -48,3 +48,4 @@ tonic-prost-build = "0.14"
 
 [dev-dependencies]
 rand = "0.10"
+trybuild = "1.0"
