@@ -168,6 +168,18 @@ fn errors() {
 }
 
 #[test]
+fn too_many_elements() {
+    let sent = encode(
+        json!(["tuple", ["string", "string"]]),
+        json!(["first", "second"]),
+    );
+
+    assert!(decode::<Value<(Value<String>, Value<String>)>>(&sent).is_ok());
+    let error = decode::<Value<(Value<String>,)>>(&sent).unwrap_err();
+    assert!(error.contains("invalid length 2"), "{error}");
+}
+
+#[test]
 fn json() {
     let json = r#"{"type": ["set", "number"], "value": [1.5]}"#;
     let value: Dynamic<Vec<f64>> = serde_json::from_str(json).unwrap();

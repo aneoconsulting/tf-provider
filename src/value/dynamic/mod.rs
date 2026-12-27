@@ -473,8 +473,8 @@ impl<'de> Deserializer<'de> for Plain<'de> {
             Plain::String(value) => {
                 CowStrDeserializer::<Error>::new(value).deserialize_any(visitor)
             }
-            Plain::List(list) => visitor.visit_seq(SeqDeserializer::new(list.into_iter())),
-            Plain::Map(map) => visitor.visit_map(MapDeserializer::new(map.into_iter())),
+            Plain::List(list) => SeqDeserializer::new(list.into_iter()).deserialize_any(visitor),
+            Plain::Map(map) => MapDeserializer::new(map.into_iter()).deserialize_any(visitor),
             Plain::Type(ty) => {
                 visitor.visit_byte_buf(serde_json::to_vec(&ty).map_err(Error::custom)?)
             }
