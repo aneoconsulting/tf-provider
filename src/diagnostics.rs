@@ -21,7 +21,11 @@ use std::{
     borrow::Cow,
 };
 
-use crate::{attribute_path::AttributePath, tfplugin6, utils::CollectDiagnostics};
+use crate::{
+    attribute_path::{AttributePath, AttributePathStep},
+    tfplugin6,
+    utils::CollectDiagnostics,
+};
 
 /// List of Errors and Warnings to send back to Terraform
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
@@ -284,5 +288,85 @@ impl From<Diagnostics> for ::prost::alloc::vec::Vec<tfplugin6::Diagnostic> {
         map_cvt(value.errors, Severity::Error)
             .chain(map_cvt(value.warnings, Severity::Warning))
             .collect()
+    }
+}
+
+/// A function can only return a single error, that contains all the diagnostics
+impl From<Diagnostics> for Option<tfplugin6::FunctionError> {
+    fn from(mut diags: Diagnostics) -> Self {
+        if diags.errors.is_empty() && diags.warnings.is_empty() {
+            return None;
+        }
+        fn argument(diag: &Diagnostic) -> Option<i64> {
+            match diag.attribute.steps[..] {
+                [AttributePathStep::Index(index)] => Some(index),
+                _ => None,
+            }
+        }
+        // Argument shared by all the diagnostics, if any
+        let mut arguments = diags.errors.iter().chain(&diags.warnings).map(argument);
+        let shared = arguments.next().flatten();
+        let shared = shared.filter(|_| arguments.all(|argument| argument == shared));
+
+        if diags.errors.is_empty() {
+            diags.root_error_short("Function has emitted warnings");
+        }
+        let error = if diags.warnings.is_empty() {
+            ""
+        } else {
+            "Error: "
+        };
+        let errors = diags.errors.iter().map(|diag| (error, diag));
+        let warnings = diags.warnings.iter().map(|diag| ("Warning: ", diag));
+        let messages = errors.chain(warnings).map(|(severity, diag)| {
+            let argument = match argument(diag) {
+                Some(index) if shared.is_none() => format!("Argument #{}: ", index + 1),
+                _ => String::new(),
+            };
+            let detail = match &*diag.detail {
+                "" => String::new(),
+                detail => format!("\n  {detail}"),
+            };
+            format!("{severity}{argument}{}{detail}", diag.summary)
+        });
+        Some(tfplugin6::FunctionError {
+            text: messages.collect::<Vec<_>>().join("\n"),
+            function_argument: shared,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn function_error() {
+        let error = |errors: &[(i64, &str)], warnings: &[(i64, &str)]| {
+            let diagnostics = |list: &[(i64, &str)]| {
+                let list = list.iter();
+                list.map(|(index, message)| Diagnostic::function(*index, message.to_string()))
+                    .collect()
+            };
+            let diags = Diagnostics {
+                errors: diagnostics(errors),
+                warnings: diagnostics(warnings),
+            };
+            Option::<tfplugin6::FunctionError>::from(diags)
+                .map(|error| (error.function_argument, error.text))
+        };
+        let expected = |argument, text: &str| Some((argument, text.to_string()));
+
+        assert_eq!(error(&[], &[]), None);
+        // The argument is only written in the message if it cannot be given separately
+        assert_eq!(error(&[(1, "a"), (1, "b")], &[]), expected(Some(1), "a\nb"));
+        assert_eq!(
+            error(&[(0, "a")], &[(1, "b")]),
+            expected(None, "Error: Argument #1: a\nWarning: Argument #2: b")
+        );
+        assert_eq!(
+            error(&[], &[(1, "b")]),
+            expected(Some(1), "Error: Function has emitted warnings\nWarning: b")
+        );
     }
 }
