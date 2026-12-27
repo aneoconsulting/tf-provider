@@ -26,7 +26,7 @@ jobs:
         run: |
           set -ex
           # All the crates have the same version
-          cargo_version="$(sed -n 's/^version\s*=\s*"\(.*\)"\s*$/\1/p' Cargo.toml */Cargo.toml | sort -u)"
+          cargo_version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].version' | sort -u)"
           test "$cargo_version" = "${TAG#v}"
 
   test:
