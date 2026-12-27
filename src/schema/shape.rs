@@ -23,7 +23,7 @@ use super::{
     sealed::Type,
     types::{AttributeInfo, FieldVisitor, StructType},
 };
-use crate::value::Plain;
+use crate::encoding::plain::Plain;
 
 /// Rust type: what its Terraform type does not give
 #[derive(Clone, Copy)]
@@ -130,15 +130,22 @@ impl Structure {
         }
     }
 
-    fn visit(&self, parents: &mut Parents, mut visit: impl FnMut(&Field, &mut Parents)) {
-        assert!(
-            !parents.contains(self),
-            "`{}` is recursive: a type that contains itself has no schema",
-            (self.name)()
-        );
+    /// Visit the fields, a structure that contains itself being an error
+    fn visit(
+        &self,
+        parents: &mut Parents,
+        mut visit: impl FnMut(&Field, &mut Parents),
+    ) -> Result<(), String> {
+        if parents.contains(self) {
+            return Err(format!(
+                "`{}` is recursive: a type that contains itself has no schema",
+                (self.name)()
+            ));
+        }
         parents.push(*self);
         (self.fields)(&mut |field| visit(field, parents));
         parents.pop();
+        Ok(())
     }
 }
 
@@ -162,6 +169,27 @@ impl Shape {
         }
     }
 
+    /// There is a number inside, except in the structures: their fields are decoded with their own type
+    pub(crate) const fn has_number(&self) -> bool {
+        match self {
+            Self::Number => true,
+            Self::List(ty) | Self::Set(ty) | Self::Map(ty) => ty.shape.has_number(),
+            Self::Tuple(types) => {
+                let mut index = 0;
+                while index < types.len() {
+                    if types[index].shape.has_number() {
+                        return true;
+                    }
+                    index += 1;
+                }
+                false
+            }
+            Self::String | Self::Bool | Self::Untyped | Self::Dynamic(_) | Self::Structure(_) => {
+                false
+            }
+        }
+    }
+
     /// Schema of a structure
     pub(super) fn block(&self, description: Description, parents: &mut Parents) -> Block {
         let Self::Structure(structure) = self else {
@@ -173,7 +201,7 @@ impl Shape {
             description,
             ..Default::default()
         };
-        structure.visit(parents, |field, parents| {
+        let visited = structure.visit(parents, |field, parents| {
             check_name(field.name, &block);
             let (name, value) = (field.name.to_string(), field.value);
             let description = describe(field.description, value.description);
@@ -191,6 +219,7 @@ impl Shape {
                 block.blocks.insert(name, nested);
             }
         });
+        visited.unwrap_or_else(|err| panic!("{err}"));
         block
     }
 
@@ -208,7 +237,8 @@ impl Shape {
             }
             _ => {
                 self.check_plain(&mut Vec::new());
-                self.plain_type(parents)
+                self.plain_type(parents, true)
+                    .unwrap_or_else(|err| panic!("{err}"))
             }
         }
     }
@@ -240,32 +270,37 @@ impl Shape {
         }
     }
 
-    /// Type of a value, for which Terraform only knows the names and the types of the attributes
-    fn plain_type(&self, parents: &mut Parents) -> AttributeType {
-        let mut plain = |ty: &Element| ty.shape.plain_type(parents);
-        match self {
+    /// Type of all the values, if they cannot have different types
+    ///
+    /// Terraform only knows the names and the types of the attributes.
+    /// The nested dynamic values are not sent with their type if they are inside another one.
+    fn plain_type(&self, parents: &mut Parents, dynamic: bool) -> Result<AttributeType, String> {
+        let mut plain = |ty: &Element| ty.shape.plain_type(parents, dynamic);
+        Ok(match self {
             Self::String => AttributeType::String,
             Self::Number => AttributeType::Number,
             Self::Bool => AttributeType::Bool,
-            Self::Untyped => {
-                panic!("`ValueAny` does not keep its type: use `Dynamic`, or specify the type")
+            Self::Dynamic(_) if dynamic => AttributeType::Any,
+            Self::Untyped | Self::Dynamic(_) => {
+                return Err(
+                    "`ValueAny` does not keep its type: use `Dynamic`, or specify the type".into(),
+                );
             }
-            Self::Dynamic(_) => AttributeType::Any,
-            Self::List(ty) => AttributeType::List(plain(ty).into()),
-            Self::Set(ty) => AttributeType::Set(plain(ty).into()),
-            Self::Map(ty) => AttributeType::Map(plain(ty).into()),
-            Self::Tuple(types) => AttributeType::Tuple(types.iter().map(|ty| plain(ty)).collect()),
+            Self::List(ty) => AttributeType::List(plain(ty)?.into()),
+            Self::Set(ty) => AttributeType::Set(plain(ty)?.into()),
+            Self::Map(ty) => AttributeType::Map(plain(ty)?.into()),
+            Self::Tuple(types) => {
+                AttributeType::Tuple(types.iter().map(|ty| plain(ty)).collect::<Result<_, _>>()?)
+            }
             Self::Structure(structure) => {
-                let mut types = HashMap::new();
+                let mut types = Vec::new();
                 structure.visit(parents, |field, parents| {
-                    types.insert(
-                        field.name.to_string(),
-                        field.value.shape.plain_type(parents),
-                    );
-                });
-                AttributeType::Object(types)
+                    let ty = field.value.shape.plain_type(parents, dynamic);
+                    types.push(ty.map(|ty| (field.name.to_string(), ty)));
+                })?;
+                AttributeType::Object(types.into_iter().collect::<Result<_, _>>()?)
             }
-        }
+        })
     }
 
     /// Shape of an element of a collection
@@ -274,6 +309,51 @@ impl Shape {
             Self::List(ty) | Self::Set(ty) | Self::Map(ty) => &ty.shape,
             Self::Tuple(types) => types.get(index).map_or(&Self::Untyped, |ty| &ty.shape),
             _ => &Self::Untyped,
+        }
+    }
+
+    /// Type of a value inside a dynamic one, inferred only where the schema does not specify it
+    pub(crate) fn type_of(&self, value: &Plain) -> AttributeType {
+        match (self, value) {
+            // Some attributes can be missing, and others can be unknown to the schema
+            (Self::Structure(structure), Plain::Map(attributes)) => {
+                let mut types = HashMap::new();
+                (structure.fields)(&mut |field| {
+                    if let Some(value) = attributes.get(field.name) {
+                        types.insert(field.name.to_string(), field.value.shape.type_of(value));
+                    }
+                });
+                for (name, value) in attributes {
+                    if !types.contains_key(&**name) {
+                        types.insert(name.to_string(), value.ty());
+                    }
+                }
+                return AttributeType::Object(types);
+            }
+            (Self::Tuple(types), Plain::List(list)) if list.len() == types.len() => {
+                let types = types.iter().zip(list);
+                return AttributeType::Tuple(
+                    types.map(|(ty, value)| ty.shape.type_of(value)).collect(),
+                );
+            }
+            _ => {}
+        }
+        if let Ok(ty) = self.plain_type(&mut Vec::new(), false) {
+            return ty;
+        }
+        match (self, value) {
+            // The elements can only be in a collection if they always have the same type
+            (Self::List(ty) | Self::Set(ty) | Self::Map(ty), Plain::List(list)) => {
+                AttributeType::Tuple(list.iter().map(|value| ty.shape.type_of(value)).collect())
+            }
+            (Self::List(ty) | Self::Set(ty) | Self::Map(ty), Plain::Map(map)) => {
+                let types = map
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), ty.shape.type_of(value)));
+                AttributeType::Object(types.collect())
+            }
+            (Self::Structure(_), _) => AttributeType::Any,
+            (_, value) => value.ty(),
         }
     }
 

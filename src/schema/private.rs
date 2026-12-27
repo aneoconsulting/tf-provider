@@ -30,6 +30,7 @@ pub use super::{
     sealed::{AsBlock, default_constraint, has_dynamic},
     shape::describe,
 };
+pub use crate::encoding::de::AttributeOwned;
 pub use serde;
 
 /// Error of a field that is missing

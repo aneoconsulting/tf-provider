@@ -1276,3 +1276,194 @@ fn dynamic() {
     let state: State = serde_json::from_value(json).unwrap();
     check_errors(&state, &[("tree.children[0].even", "odd")]);
 }
+
+/// Terraform sends the numbers that have no exact representation as strings
+#[test]
+fn numbers() {
+    #[derive(Clone, Debug, PartialEq, Schema)]
+    struct Numbers {
+        float: Value<f64>,
+        single: Value<f32>,
+        unsigned: Value<u64>,
+        large: Value<i128>,
+        #[tf(optional)]
+        list: Value<Vec<f64>>,
+        map: Value<BTreeMap<String, Value<f64>>>,
+        tuple: Value<(Value<String>, Value<f64>)>,
+        boxed: Value<Box<Newtype>>,
+        #[tf(optional)]
+        nested: Value<Vec<Inner>>,
+        dynamic: Dynamic<Value<Inner>>,
+        #[tf(optional, type = types::List<types::Number>)]
+        json: serde_json::Value,
+        text: Value<String>,
+    }
+    #[derive(Clone, Debug, PartialEq, Schema)]
+    struct Newtype(Value<f64>);
+    #[derive(Clone, Debug, PartialEq, Schema)]
+    struct Inner {
+        x: Value<f64>,
+        name: Value<String>,
+    }
+
+    let inner = Inner {
+        x: Value::Value(1e30),
+        name: Value::Value("0.1".into()),
+    };
+    let numbers = Numbers {
+        float: Value::Value(0.1),
+        single: Value::Value(0.1),
+        unsigned: Value::Value(u64::MAX),
+        large: Value::Value(i128::MIN),
+        list: Value::Value(vec![0.1, 2.0, 1e30]),
+        map: Value::Value(BTreeMap::from([
+            ("a".into(), Value::Value(0.1)),
+            ("b".into(), Value::Unknown),
+        ])),
+        tuple: Value::Value((Value::Value("0.1".into()), Value::Value(0.1))),
+        boxed: Value::Value(Box::new(Newtype(Value::Value(0.1)))),
+        nested: Value::Value(vec![inner.clone()]),
+        dynamic: Dynamic::new(Value::Value(inner)),
+        json: json!([0.1, 1]),
+        text: Value::Value("0.1".into()),
+    };
+    let mut diags = Diagnostics::default();
+    let raw = RawValue::serialize(&mut diags, &numbers).unwrap();
+    let decoded = raw.deserialize(&mut diags);
+    assert_eq!(decoded, Some(numbers.clone()), "{diags:?}");
+
+    // JSON has neither unknown nor dynamic values
+    let raw = RawValue::serialize(
+        &mut diags,
+        &Numbers {
+            map: Value::Value(BTreeMap::from([("a".into(), Value::Value(0.1))])),
+            dynamic: Dynamic::new(Value::Null),
+            ..numbers.clone()
+        },
+    );
+    let inner = json!({"x": "1000000000000000000000000000000", "name": "0.1"});
+    assert_eq!(
+        raw.unwrap().deserialize::<serde_json::Value>(&mut diags),
+        Some(json!({
+            "float": "0.1", "single": "0.1", "unsigned": u64::MAX, "large": i128::MIN.to_string(),
+            "list": ["0.1", "2", "1000000000000000000000000000000"], "map": {"a": "0.1"}, "tuple": ["0.1", "0.1"], "boxed": "0.1",
+            "nested": [inner], "dynamic": null, "json": ["0.1", 1], "text": "0.1",
+        }))
+    );
+
+    let invalid = Numbers {
+        float: Value::Value(f64::NAN),
+        ..numbers
+    };
+    assert!(RawValue::serialize(&mut diags, &invalid).is_none());
+    assert_eq!(
+        diags.errors[0].summary,
+        "`NaN` is not a number for Terraform"
+    );
+}
+
+#[test]
+fn manual_numbers() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    enum Choice {
+        One(f64),
+        Pair(f32, String),
+        Fields { x: Value<f64> },
+        Nested(Vec<Choice>),
+    }
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Manual {
+        x: f64,
+        value: Value<f64>,
+        option: Option<f32>,
+        large: u128,
+        keys: BTreeMap<u16, Value<i128>>,
+        tuple: (String, f64),
+        choices: Vec<Choice>,
+    }
+    let manual = Manual {
+        x: 0.1,
+        value: Value::Value(1e30),
+        option: Some(0.1),
+        large: u128::MAX,
+        keys: BTreeMap::from([(5, Value::Value(i128::MIN))]),
+        tuple: ("0.1".into(), 0.1),
+        choices: vec![
+            Choice::One(0.1),
+            Choice::Pair(0.1, "0.1".into()),
+            Choice::Fields {
+                x: Value::Value(0.1),
+            },
+            Choice::Nested(vec![Choice::One(0.1)]),
+        ],
+    };
+    let mut diags = Diagnostics::default();
+    let raw = RawValue::serialize(&mut diags, &manual).unwrap();
+    let json: serde_json::Value = raw.deserialize(&mut diags).unwrap();
+    assert_eq!(json["x"], json!("0.1"));
+    for raw in [raw, RawValue::Json(json.to_string().into_bytes())] {
+        assert_eq!(
+            raw.deserialize(&mut diags).as_ref(),
+            Some(&manual),
+            "{diags:?}"
+        );
+    }
+
+    let raw = RawValue::Json(br#"{"x": "abc"}"#.to_vec());
+    assert_eq!(raw.deserialize::<Manual>(&mut diags), None);
+    assert_eq!(diags.errors[0].attribute, crate::AttributePath::new("x"));
+}
+
+/// The content of the variants also has the type of the attribute
+#[test]
+fn untyped_numbers_in_variants() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Choice {
+        One(serde_json::Value),
+        Pair(serde_json::Value, serde_json::Value),
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    struct State {
+        #[tf(optional, type = types::Map<types::Number>)]
+        one: Choice,
+        #[tf(optional, type = types::Map<types::List<types::Number>>)]
+        pair: Choice,
+    }
+    let state = State {
+        one: Choice::One(json!(0.1)),
+        pair: Choice::Pair(json!(0.1), json!(2)),
+    };
+    let mut diags = Diagnostics::default();
+    let raw = RawValue::serialize(&mut diags, &state).unwrap();
+    assert_eq!(raw.deserialize(&mut diags), Some(state), "{diags:?}");
+}
+
+#[test]
+fn inexact_numbers() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Derived {
+        x: Value<f64>,
+    }
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct Manual {
+        x: f32,
+    }
+    let third = "0.33333333333333333333333333333333333333";
+    let mut diags = Diagnostics::default();
+    for (value, error) in [
+        (
+            third,
+            format!("the number {third} is too large, or too precise"),
+        ),
+        ("abc", r#"invalid type: string "abc", expected f"#.into()),
+    ] {
+        let raw = RawValue::Json(json!({"x": value}).to_string().into_bytes());
+        assert_eq!(raw.deserialize::<Derived>(&mut diags), None);
+        assert_eq!(raw.deserialize::<Manual>(&mut diags), None);
+        for diag in diags.errors.drain(..) {
+            assert!(diag.summary.starts_with(&error), "{diag:?}");
+            assert_eq!(diag.attribute, AttributePath::new("x"));
+        }
+    }
+}

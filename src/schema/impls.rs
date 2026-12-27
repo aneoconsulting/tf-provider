@@ -165,8 +165,8 @@ schema_collection! {
     [] Vec<T> => List, validate_list;
     [] BTreeSet<T> => Set, validate_set;
     [S,] HashSet<T, S> => Set, validate_set;
-    [K: Serialize,] BTreeMap<K, T> => Map, validate_map;
-    [K: Serialize, S,] HashMap<K, T, S> => Map, validate_map;
+    [K: Serialize + ValueLike<Type = String>,] BTreeMap<K, T> => Map, validate_map;
+    [K: Serialize + ValueLike<Type = String>, S,] HashMap<K, T, S> => Map, validate_map;
 }
 
 fn validate_list<T: ValueLike>(list: &[T], diags: &mut Diagnostics, path: AttributePath) {

@@ -15,5 +15,13 @@
 // limitations under the License.
 
 //! Encoding of the values exchanged with Terraform
+//!
+//! A [`RawValue`](raw::RawValue) is what Terraform sends and receives.
+//! - When writing, [`ser`] converts the Rust value into a [`Plain`](plain::Plain) one,
+//!   that keeps everything that Terraform distinguishes, and it is then encoded.
+//! - When reading, the Rust value is decoded directly through [`de::Typed`], that converts the numbers sent as text.
 
+pub(crate) mod de;
+pub(crate) mod plain;
 pub(crate) mod raw;
+pub(crate) mod ser;

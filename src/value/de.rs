@@ -33,7 +33,10 @@ use serde::{
     forward_to_deserialize_any,
 };
 
-use crate::value::{Value, ValueAny};
+use crate::{
+    encoding::de::Typed,
+    value::{Value, ValueAny},
+};
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Value<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -60,7 +63,9 @@ macro_rules! visit_content {
     ($($visit:ident($type:ty) => $deserializer:expr;)*) => {
         $(
             fn $visit<E: Error>(self, value: $type) -> Result<Self::Value, E> {
-                T::deserialize(Content($deserializer(value), self.human_readable)).map(Value::Value)
+                // The numbers can be sent as strings
+                let content = Content($deserializer(value), self.human_readable);
+                T::deserialize(Typed::untyped(content)).map(Value::Value)
             }
         )*
     };
@@ -77,6 +82,8 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ValueVisitor<T> {
         visit_bool(bool) => IntoDeserializer::into_deserializer;
         visit_i64(i64) => IntoDeserializer::into_deserializer;
         visit_u64(u64) => IntoDeserializer::into_deserializer;
+        visit_i128(i128) => IntoDeserializer::into_deserializer;
+        visit_u128(u128) => IntoDeserializer::into_deserializer;
         visit_f64(f64) => IntoDeserializer::into_deserializer;
         visit_str(&str) => IntoDeserializer::into_deserializer;
         visit_borrowed_str(&'de str) => BorrowedStrDeserializer::new;

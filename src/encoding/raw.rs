@@ -18,8 +18,9 @@
 
 use std::marker::PhantomData;
 
+use super::{de::Typed, ser::to_plain};
 use crate::{attribute_path::AttributePath, diagnostics::Diagnostics, tfplugin6};
-use serde::{Deserialize, Deserializer, Serialize, de::DeserializeSeed};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeSeed, ser::Error as _};
 use serde_path_to_error::Segment;
 
 /// Encode a dynamic value with either Message Pack or JSON encoding
@@ -68,13 +69,7 @@ pub(crate) fn decode<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
 
 /// Encode a value like Terraform does in Message Pack
 pub(crate) fn to_vec<T: Serialize>(value: &T) -> Result<Vec<u8>, rmp_serde::encode::Error> {
-    let mut data = Vec::new();
-    // Terraform expects the same representation as in JSON
-    let mut serializer = rmp_serde::Serializer::new(&mut data)
-        .with_struct_map()
-        .with_human_readable();
-    value.serialize(&mut serializer)?;
-    Ok(data)
+    rmp_serde::to_vec(&to_plain(value).map_err(rmp_serde::encode::Error::custom)?)
 }
 
 /// Report the decoding error on the attribute where it occured
@@ -128,12 +123,12 @@ impl RawValue {
                 // Terraform uses the same representation as in JSON
                 let mut deserializer =
                     rmp_serde::Deserializer::from_read_ref(data).with_human_readable();
-                decode(seed, &mut deserializer)
+                decode(seed, Typed::untyped(&mut deserializer))
             }
             Self::Json(json) => {
                 let mut deserializer =
                     serde_json::Deserializer::from_slice(or_null(json, NULL_JSON));
-                let value = decode(seed, &mut deserializer)?;
+                let value = decode(seed, Typed::untyped(&mut deserializer))?;
                 let end = deserializer.end();
                 end.map_err(|error| (AttributePath::root(), error.to_string()))?;
                 Ok(value)

@@ -37,7 +37,6 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub use self::dynamic::Dynamic;
-pub(crate) use self::dynamic::Plain;
 use crate::utils::serde_unknown;
 
 /// Encode either a known value, a null value, or an unknown value as specified by the Terraform protocol.

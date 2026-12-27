@@ -257,9 +257,8 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
     let mut checks = Vec::new();
     let mut generic_checks = Vec::new();
     let mut validate = Vec::new();
-    let mut value_bounds: Vec<WherePredicate> = Vec::new();
-    let mut block_bounds: Vec<WherePredicate> = Vec::new();
-    let mut attributes: Vec<&Type> = Vec::new();
+    let mut bounds: Vec<WherePredicate> = Vec::new();
+    let mut types: Vec<&Type> = Vec::new();
 
     for field in &data.fields {
         let mut parse = || {
@@ -272,9 +271,10 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             check_name(&name, &names)?;
 
             let ty = &field.ty;
+            types.push(ty);
             let description = description(&opts.description, &field.attrs);
-            let mut value = quote!(&self.#ident);
-            let mut decoded = quote!(__map.next_value::<#ty>()?);
+            let mut value;
+            let decoded;
             // The errors are attached to the field
             let span = ty.span().resolved_at(Span::call_site());
             let schema_type = opts.attr_type.as_ref().unwrap_or(ty);
@@ -289,11 +289,9 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 opts.check_block(field)?;
                 value = quote_spanned!(span=> &::tf_provider::__private::BlockRef(&self.#ident));
                 decoded = quote_spanned!(span=> __map.next_value::<::tf_provider::__private::BlockOwned<#ty>>()?.0);
-                let bound: WherePredicate = parse_quote! {
+                bounds.push(parse_quote! {
                     #ty: ::tf_provider::schema::ValueLike<Type: ::tf_provider::__private::AsBlock>
-                };
-                value_bounds.push(bound.clone());
-                block_bounds.push(bound);
+                });
                 let info = quote! {{
                     let mut __info = ::tf_provider::schema::types::BlockInfo::new(#name);
                     __info.description = #description;
@@ -304,7 +302,8 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     let __visitor = __visitor.block(#info, |__value| &__value.#ident);
                 });
             } else {
-                attributes.push(ty);
+                value = quote!(&self.#ident);
+                decoded = quote_spanned!(span=> __map.next_value::<::tf_provider::__private::AttributeOwned<#schema_type, #ty>>()?.0);
                 let constraint = opts.constraint(field)?;
                 let (sensitive, deprecated) = (opts.sensitive, opts.deprecated);
                 if opts.write_only {
@@ -319,7 +318,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     __info.deprecated = #deprecated;
                     __info
                 }};
-                value_bounds.push(parse_quote! {
+                bounds.push(parse_quote! {
                     #schema_type: ::tf_provider::schema::AttributeLike
                 });
                 fields.push(match &opts.attr_type {
@@ -363,7 +362,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
     let version = options.version.iter();
     let deprecated = options.deprecated;
 
-    let value_generics = with_bounds(&input.generics, &value_bounds);
+    let value_generics = with_bounds(&input.generics, &bounds);
     let (impl_generics, ty_generics, value_where) = value_generics.split_for_impl();
     let value_like = value_like(
         &input,
@@ -450,14 +449,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 )
         }
     };
-    let serde = serde_impls(
-        &input,
-        &block_bounds,
-        &attributes,
-        &borrowed,
-        serialize,
-        deserialize,
-    );
+    let serde = serde_impls(&input, &bounds, &types, &borrowed, serialize, deserialize);
 
     Ok(quote! {
         #(#checks)*
@@ -612,13 +604,13 @@ fn value_like(
 fn serde_impls(
     input: &DeriveInput,
     bounds: &[WherePredicate],
-    attributes: &[&Type],
+    types: &[&Type],
     borrowed: &[String],
     serialize: TokenStream,
     deserialize: impl FnOnce(&Generics) -> TokenStream,
 ) -> TokenStream {
     let ident = &input.ident;
-    let (ser_generics, de_generics) = serde_generics(&input.generics, bounds, attributes, borrowed);
+    let (ser_generics, de_generics) = serde_generics(&input.generics, bounds, types, borrowed);
     let deserialize = deserialize(&de_generics);
     let (_, ty_generics, _) = input.generics.split_for_impl();
     let (ser_impl, _, ser_where) = ser_generics.split_for_impl();
@@ -685,16 +677,19 @@ fn with_bounds(generics: &Generics, bounds: &[WherePredicate]) -> Generics {
 fn serde_generics(
     generics: &Generics,
     bounds: &[WherePredicate],
-    attributes: &[&Type],
+    types: &[&Type],
     borrowed: &[String],
 ) -> (Generics, Generics) {
-    let mut ser_generics = with_bounds(generics, bounds);
     // The bounds of a field can be stronger than the ones of the parameters: `Dynamic<T>`
-    let attributes: Vec<WherePredicate> = attributes
-        .iter()
-        .map(|ty| parse_quote!(#ty: ::tf_provider::__private::serde::Deserialize<'__de>))
-        .collect();
-    let mut de_generics = with_bounds(&ser_generics, &attributes);
+    let generics_for = |serde: TokenStream| {
+        let mut bounds = bounds.to_vec();
+        bounds.extend(types.iter().map(|ty| -> WherePredicate {
+            parse_quote!(#ty: ::tf_provider::__private::serde::#serde)
+        }));
+        with_bounds(generics, &bounds)
+    };
+    let ser_generics = generics_for(quote!(Serialize));
+    let mut de_generics = generics_for(quote!(Deserialize<'__de>));
     let mut de = LifetimeParam::new(Lifetime::new("'__de", Span::call_site()));
     de.bounds.extend(
         generics
@@ -702,17 +697,6 @@ fn serde_generics(
             .map(|def| def.lifetime.clone())
             .filter(|lifetime| borrowed.contains(&lifetime.ident.to_string())),
     );
-    for param in generics.type_params() {
-        let param = &param.ident;
-        ser_generics
-            .make_where_clause()
-            .predicates
-            .push(parse_quote!(#param: ::tf_provider::__private::serde::Serialize));
-        de_generics
-            .make_where_clause()
-            .predicates
-            .push(parse_quote!(#param: ::tf_provider::__private::serde::Deserialize<'__de>));
-    }
     de_generics.params.insert(0, GenericParam::Lifetime(de));
     (ser_generics, de_generics)
 }

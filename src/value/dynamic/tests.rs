@@ -14,7 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::de::DeserializeOwned;
 use serde_bytes::ByteBuf;
@@ -57,7 +57,9 @@ fn decode<T: DeserializeOwned + AttributeLike>(encoded: &[u8]) -> Result<Dynamic
 }
 
 /// Type, and value, after having been encoded
-fn encoded<T: Serialize>(value: &Dynamic<T>) -> (serde_json::Value, serde_json::Value) {
+fn encoded<T: Serialize + AttributeLike>(
+    value: &Dynamic<T>,
+) -> (serde_json::Value, serde_json::Value) {
     let encoded = raw::to_vec(value).unwrap();
     let (ty, value): (ByteBuf, _) = rmp_serde::from_slice(&encoded).unwrap();
     (serde_json::from_slice(&ty).unwrap(), value)
@@ -92,9 +94,12 @@ fn deduce_type() {
     let ty = json!(["tuple", ["string"]]);
     let mut value: Dynamic<Vec<String>> = decode(&encode(ty, ["a"])).unwrap();
     value.value.push("b".into());
-    let ty = json!(["tuple", ["string", "string"]]);
-    assert_eq!(encoded(&value), (ty, json!(["a", "b"])));
+    assert_eq!(
+        encoded(&value),
+        (json!(["list", "string"]), json!(["a", "b"]))
+    );
 
+    // The siblings can have different types
     let value = Dynamic::new(tree("a", Value::Value(vec![tree("b", Value::Null)])));
     let leaf = json!(["object", {"name": "string", "children": "dynamic"}]);
     let ty = json!(["object", {"name": "string", "children": ["tuple", [leaf]]}]);
@@ -237,7 +242,6 @@ fn nested() {
     };
     nested.remove(1);
     types["list"] = json!(["tuple", [list, list]]);
-    types["name"] = json!("dynamic");
     json["list"] = json!([["d"], null]);
     assert_eq!(encoded(&value), (json!(["object", types]), json));
 }
@@ -319,6 +323,73 @@ fn complete() {
     };
     assert_eq!(encoded(nested), (set, json!(["b"])));
     assert_eq!(encoded(&map["a"]), (list, json!([true])));
+}
+
+#[test]
+fn declared_type() {
+    fn ty<T: Serialize + AttributeLike>(value: T) -> serde_json::Value {
+        encoded(&Dynamic::new(value)).0
+    }
+    #[derive(crate::schema::Schema)]
+    struct Leaf {
+        name: Value<String>,
+        sizes: Value<BTreeMap<String, Value<f64>>>,
+    }
+    let leaf = |name| Leaf {
+        name,
+        sizes: Value::Null,
+    };
+    let object = json!(["object", {"name": "string", "sizes": ["map", "number"]}]);
+    assert_eq!(ty(leaf(Value::Null)), object);
+    assert_eq!(ty(vec![leaf(Value::Null)]), json!(["list", object]));
+    assert_eq!(ty(Vec::<Leaf>::new()), json!(["list", object]));
+    assert_eq!(ty(BTreeMap::<String, i64>::new()), json!(["map", "number"]));
+    assert_eq!(ty(Vec::<Tree>::new()), json!(["tuple", []]));
+
+    // The nested values have their own type
+    let nested = (
+        Dynamic::new(vec![true]),
+        vec![Dynamic::from(1), Dynamic::from(2)],
+        BTreeMap::from([("a".to_string(), Dynamic::new(ValueAny::List(vec![])))]),
+        Value::<String>::Null,
+    );
+    assert_eq!(
+        ty(nested),
+        json!(["tuple", [
+            ["list", "bool"], ["tuple", ["number", "number"]],
+            ["object", {"a": ["tuple", []]}], "string",
+        ]])
+    );
+}
+
+/// Number without any limit, that is a string for serde
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct Decimal(String);
+impl ValueLike for Decimal {
+    type Type = crate::schema::types::Number;
+}
+
+#[test]
+fn written_numbers() {
+    let number = json!("number");
+    let decimal = Dynamic::new(Decimal("0.1".into()));
+    assert_eq!(encoded(&decimal), (number.clone(), json!("0.1")));
+    let min = Dynamic::new(i128::MIN);
+    assert_eq!(encoded(&min), (number, json!(i128::MIN.to_string())));
+    assert_eq!(decode(&raw::to_vec(&min).unwrap()), Ok(min));
+
+    // Even without the generated code
+    #[derive(Serialize)]
+    struct Manual {
+        x: f64,
+        keys: BTreeMap<u8, f32>,
+    }
+    let manual = Manual {
+        x: 0.1,
+        keys: BTreeMap::from([(1, 0.1)]),
+    };
+    let value: serde_json::Value = rmp_serde::from_slice(&raw::to_vec(&manual).unwrap()).unwrap();
+    assert_eq!(value, json!({"x": "0.1", "keys": {"1": "0.1"}}));
 }
 
 /// A type that contains a dynamic value can be implemented by hand
