@@ -16,8 +16,10 @@
 
 //! [`RawValue`] module
 
+use std::marker::PhantomData;
+
 use crate::{attribute_path::AttributePath, diagnostics::Diagnostics, tfplugin6};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeSeed};
 use serde_path_to_error::Segment;
 
 /// Encode a dynamic value with either Message Pack or JSON encoding
@@ -37,25 +39,39 @@ fn or_null<'a>(data: &'a [u8], null: &'a [u8]) -> &'a [u8] {
     if data.is_empty() { null } else { data }
 }
 
-/// Decode a value, and report the error on the attribute where it occurs
-fn decode<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
-    diags: &mut Diagnostics,
+/// Message of a decoding error, and the attribute where it occured
+type DecodeError = (AttributePath, String);
+
+/// Decode a value, and locate the error if any
+fn decode<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
+    seed: S,
     deserializer: D,
-) -> Option<T> {
-    let error = match serde_path_to_error::deserialize(deserializer) {
+) -> Result<S::Value, DecodeError> {
+    let mut track = serde_path_to_error::Track::new();
+    let result = seed.deserialize(serde_path_to_error::Deserializer::new(
+        deserializer,
+        &mut track,
+    ));
+    result.map_err(|error| {
+        let mut attribute = AttributePath::root();
+        for segment in &track.path() {
+            match segment {
+                Segment::Seq { index } => attribute.add_index(*index as i64),
+                // Struct fields and map keys cannot be distinguished
+                Segment::Map { key } => attribute.add_attribute(key.clone()),
+                Segment::Enum { .. } | Segment::Unknown => break,
+            };
+        }
+        (attribute, error.to_string())
+    })
+}
+
+/// Report the decoding error on the attribute where it occured
+fn report_decode<T>(diags: &mut Diagnostics, result: Result<T, DecodeError>) -> Option<T> {
+    let (attribute, summary) = match result {
         Ok(value) => return Some(value),
         Err(error) => error,
     };
-    let mut attribute = AttributePath::root();
-    for segment in error.path() {
-        match segment {
-            Segment::Seq { index } => attribute.add_index(*index as i64),
-            // Struct fields and map keys cannot be distinguished
-            Segment::Map { key } => attribute.add_attribute(key.clone()),
-            Segment::Enum { .. } | Segment::Unknown => break,
-        };
-    }
-    let summary = error.inner().to_string();
     if attribute.steps.is_empty() {
         diags.root_error_short(summary);
     } else {
@@ -87,23 +103,29 @@ impl RawValue {
     where
         T: Deserialize<'a>,
     {
+        report_decode(diags, self.decode(PhantomData))
+    }
+
+    /// Decode with a [`DeserializeSeed`], without reporting the error
+    pub(crate) fn decode<'de, S: DeserializeSeed<'de>>(
+        &'de self,
+        seed: S,
+    ) -> Result<S::Value, DecodeError> {
         match self {
             Self::MessagePack(mp) => {
                 let data = or_null(mp, NULL_MESSAGE_PACK);
                 // Terraform uses the same representation as in JSON
                 let mut deserializer =
                     rmp_serde::Deserializer::from_read_ref(data).with_human_readable();
-                decode(diags, &mut deserializer)
+                decode(seed, &mut deserializer)
             }
             Self::Json(json) => {
                 let mut deserializer =
                     serde_json::Deserializer::from_slice(or_null(json, NULL_JSON));
-                let value = decode(diags, &mut deserializer)?;
-                deserializer
-                    .end()
-                    .map_err(|err| diags.root_error_short(err.to_string()))
-                    .ok()?;
-                Some(value)
+                let value = decode(seed, &mut deserializer)?;
+                let end = deserializer.end();
+                end.map_err(|error| (AttributePath::root(), error.to_string()))?;
+                Ok(value)
             }
         }
     }
@@ -123,7 +145,8 @@ impl RawValue {
         T: Deserialize<'a>,
     {
         let data = or_null(data, NULL_MESSAGE_PACK);
-        decode(diags, &mut rmp_serde::Deserializer::from_read_ref(data))
+        let deserializer = &mut rmp_serde::Deserializer::from_read_ref(data);
+        report_decode(diags, decode(PhantomData, deserializer))
     }
 
     /// Serialize a private state into a Message Pack encoded [`Vec<u8>`]

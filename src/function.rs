@@ -16,7 +16,7 @@
 
 //! [`Function`] module
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize, de};
+use serde::{Deserialize, Serialize, de, forward_to_deserialize_any};
 
 use crate::{Diagnostics, encoding::raw::RawValue, schema::FunctionSchema};
 
@@ -130,12 +130,8 @@ impl<T: Function> DynamicFunction for T {
                 diags.root_error("Provider Bug: Unsupported format", "This is a provider bug.\nThe input type is not a struct, a vec, or a tuple.\nTherefore, it can not be parsed as a list of arguments.");
                 None
             }
-            Err(DecoderError::MsgPackError(index, err)) => {
-                diags.function_error(index as i64, err.to_string());
-                None
-            }
-            Err(DecoderError::JsonError(index, err)) => {
-                diags.function_error(index as i64, err.to_string());
+            Err(DecoderError::Argument(index, msg)) => {
+                diags.function_error(index as i64, msg);
                 None
             }
             Err(DecoderError::Custom(msg)) => {
@@ -159,9 +155,9 @@ struct Decoder<'de> {
 
 #[derive(Debug)]
 enum DecoderError {
+    /// The input type is not a list of arguments
     UnsupportedFormat,
-    JsonError(usize, serde_json::Error),
-    MsgPackError(usize, rmp_serde::decode::Error),
+    Argument(usize, String),
     Custom(String),
 }
 
@@ -169,203 +165,71 @@ impl std::fmt::Display for DecoderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnsupportedFormat => f.write_str("Bad format"),
-            Self::JsonError(_, err) => err.fmt(f),
-            Self::MsgPackError(_, err) => err.fmt(f),
-            Self::Custom(msg) => f.write_str(msg),
+            Self::Argument(_, msg) | Self::Custom(msg) => f.write_str(msg),
         }
     }
 }
-impl std::error::Error for DecoderError {
-    fn source(&self) -> Option<&(dyn de::StdError + 'static)> {
-        match self {
-            Self::JsonError(_, err) => err.source(),
-            Self::MsgPackError(_, err) => err.source(),
-            _ => None,
-        }
-    }
-}
+impl std::error::Error for DecoderError {}
 
-impl serde::de::Error for DecoderError {
-    fn custom<T>(msg: T) -> Self
-    where
-        T: std::fmt::Display,
-    {
+impl de::Error for DecoderError {
+    fn custom<T: std::fmt::Display>(msg: T) -> Self {
         Self::Custom(msg.to_string())
     }
-}
-
-macro_rules! deserialize {
-    ($deserialize:ident) => {
-        fn $deserialize<V: de::Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Self::Error> {
-            Err(DecoderError::UnsupportedFormat)
-        }
-    };
+    /// The arguments are always given as a sequence, and have their own errors
+    fn invalid_type(_: de::Unexpected, _: &dyn de::Expected) -> Self {
+        Self::UnsupportedFormat
+    }
 }
 
 impl<'de> de::Deserializer<'de> for &mut Decoder<'de> {
     type Error = DecoderError;
 
-    deserialize!(deserialize_bool);
-    deserialize!(deserialize_i8);
-    deserialize!(deserialize_i16);
-    deserialize!(deserialize_i32);
-    deserialize!(deserialize_i64);
-    deserialize!(deserialize_i128);
-    deserialize!(deserialize_u8);
-    deserialize!(deserialize_u16);
-    deserialize!(deserialize_u32);
-    deserialize!(deserialize_u64);
-    deserialize!(deserialize_u128);
-    deserialize!(deserialize_f32);
-    deserialize!(deserialize_f64);
-    deserialize!(deserialize_char);
-    deserialize!(deserialize_str);
-    deserialize!(deserialize_string);
-    deserialize!(deserialize_bytes);
-    deserialize!(deserialize_byte_buf);
-    deserialize!(deserialize_option);
-
-    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: de::Visitor<'de>,
-    {
+    fn deserialize_any<V: de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_seq(self)
     }
 
-    fn deserialize_unit<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: de::Visitor<'de>,
-    {
+    fn deserialize_unit<V: de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_unit()
     }
 
-    fn deserialize_unit_struct<V>(
+    fn deserialize_unit_struct<V: de::Visitor<'de>>(
         self,
         _name: &'static str,
         visitor: V,
-    ) -> Result<V::Value, Self::Error>
-    where
-        V: de::Visitor<'de>,
-    {
+    ) -> Result<V::Value, Self::Error> {
         visitor.visit_unit()
     }
 
-    fn deserialize_newtype_struct<V>(
+    fn deserialize_newtype_struct<V: de::Visitor<'de>>(
         self,
         _name: &'static str,
         visitor: V,
-    ) -> Result<V::Value, Self::Error>
-    where
-        V: de::Visitor<'de>,
-    {
+    ) -> Result<V::Value, Self::Error> {
         visitor.visit_newtype_struct(self)
     }
 
-    fn deserialize_seq<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: de::Visitor<'de>,
-    {
-        visitor.visit_seq(self)
-    }
-
-    fn deserialize_tuple<V>(self, _len: usize, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: de::Visitor<'de>,
-    {
-        visitor.visit_seq(self)
-    }
-
-    fn deserialize_tuple_struct<V>(
-        self,
-        _name: &'static str,
-        _len: usize,
-        visitor: V,
-    ) -> Result<V::Value, Self::Error>
-    where
-        V: de::Visitor<'de>,
-    {
-        visitor.visit_seq(self)
-    }
-
-    fn deserialize_map<V>(self, _visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: de::Visitor<'de>,
-    {
-        Err(DecoderError::UnsupportedFormat)
-    }
-
-    fn deserialize_struct<V>(
-        self,
-        _name: &'static str,
-        _fields: &'static [&'static str],
-        visitor: V,
-    ) -> Result<V::Value, Self::Error>
-    where
-        V: de::Visitor<'de>,
-    {
-        visitor.visit_seq(self)
-    }
-
-    fn deserialize_enum<V>(
-        self,
-        _name: &'static str,
-        _variants: &'static [&'static str],
-        _visitor: V,
-    ) -> Result<V::Value, Self::Error>
-    where
-        V: de::Visitor<'de>,
-    {
-        Err(DecoderError::UnsupportedFormat)
-    }
-
-    fn deserialize_identifier<V>(self, _visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: de::Visitor<'de>,
-    {
-        Err(DecoderError::UnsupportedFormat)
-    }
-
-    fn deserialize_ignored_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
-    where
-        V: de::Visitor<'de>,
-    {
-        visitor.visit_seq(self)
+    forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option
+        seq tuple tuple_struct map struct enum identifier ignored_any
     }
 }
 
 impl<'de> de::SeqAccess<'de> for Decoder<'de> {
     type Error = DecoderError;
 
-    fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
-    where
-        T: de::DeserializeSeed<'de>,
-    {
-        match self.params {
-            [] => Ok(None),
-            [param, params @ ..] => {
-                let index = self.index;
-                self.index += 1;
-                self.params = params;
-                match param {
-                    RawValue::MessagePack(bytes) => {
-                        let mut deserializer =
-                            rmp_serde::Deserializer::from_read_ref(bytes.as_slice())
-                                .with_human_readable();
-                        match seed.deserialize(&mut deserializer) {
-                            Ok(value) => Ok(Some(value)),
-                            Err(err) => Err(DecoderError::MsgPackError(index, err)),
-                        }
-                    }
-                    RawValue::Json(bytes) => {
-                        let mut deserializer =
-                            serde_json::Deserializer::from_slice(bytes.as_slice());
-                        match seed.deserialize(&mut deserializer) {
-                            Ok(value) => Ok(Some(value)),
-                            Err(err) => Err(DecoderError::JsonError(index, err)),
-                        }
-                    }
-                }
-            }
+    fn next_element_seed<T: de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: T,
+    ) -> Result<Option<T::Value>, Self::Error> {
+        let Some((param, params)) = self.params.split_first() else {
+            return Ok(None);
+        };
+        let index = self.index;
+        self.index += 1;
+        self.params = params;
+        match param.decode(seed) {
+            Ok(value) => Ok(Some(value)),
+            Err((_, message)) => Err(DecoderError::Argument(index, message)),
         }
     }
 
@@ -418,5 +282,36 @@ mod tests {
 
         assert_eq!(call(vec![arg(1)]), (Some(arg(1)), 0));
         assert_eq!(call(vec![arg(1), arg(2)]), (None, 1));
+    }
+
+    #[test]
+    fn arguments_are_decoded_like_states() {
+        let json = |json: &str| RawValue::Json(json.into());
+
+        let (result, _) = decode::<(Option<i64>, i64)>(&[RawValue::MessagePack(vec![]), json("2")]);
+        assert_eq!(result.unwrap(), (None, 2));
+
+        let error = |params: &[RawValue]| decode::<(i64, i64)>(params).0.unwrap_err();
+        assert!(matches!(
+            error(&[json("1"), json("2 3")]),
+            DecoderError::Argument(1, message) if message.starts_with("trailing characters")
+        ));
+        assert!(matches!(
+            error(&[json("null"), json("2")]),
+            DecoderError::Argument(0, message) if message.starts_with("invalid type: null")
+        ));
+        assert!(matches!(
+            error(&[json("1")]),
+            DecoderError::Custom(message) if message.starts_with("invalid length 1")
+        ));
+    }
+
+    #[test]
+    fn input_must_be_a_list() {
+        let params = [RawValue::Json("1".into())];
+        let unsupported = |error| matches!(error, DecoderError::UnsupportedFormat);
+        assert!(unsupported(decode::<i64>(&params).0.unwrap_err()));
+        assert!(unsupported(decode::<Option<i64>>(&params).0.unwrap_err()));
+        assert!(decode::<Vec<i64>>(&params).0.is_ok());
     }
 }
