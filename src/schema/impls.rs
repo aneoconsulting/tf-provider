@@ -56,7 +56,7 @@ impl ValueLike for StructEmpty {
 }
 
 impl StructType for StructEmpty {
-    fn fields<V: FieldVisitor<Self>>(_: V) {}
+    fn fields(_: FieldVisitor<'_, Self>) {}
 }
 
 impl ValueLike for ValueAny {

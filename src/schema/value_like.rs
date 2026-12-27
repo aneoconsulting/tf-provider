@@ -152,7 +152,7 @@ pub trait AttributeLike: ValueLike<Type: AsAttribute> {
 
 impl<T: ValueLike<Type: AsAttribute> + ?Sized> AttributeLike for T {
     fn attribute_type() -> AttributeType {
-        <T::Type as AsAttribute>::attribute_type()
+        T::Type::SHAPE.attribute_type(&mut Vec::new())
     }
 }
 
@@ -164,18 +164,15 @@ impl<T: ValueLike<Type: AsAttribute> + ?Sized> AttributeLike for T {
     message = "`{Self}` cannot be used as a block",
     note = "only the structures can be used as blocks: derive `Schema`, or implement `StructType`"
 )]
-pub trait BlockLike: ValueLike<Type: AsStruct> {
+pub trait BlockLike: ValueLike<Type: AsStruct + AsBlock> {
     /// Content of the block
     fn block() -> Block;
 }
 
 #[diagnostic::do_not_recommend]
-impl<T: ValueLike<Type: AsStruct> + ?Sized> BlockLike for T {
+impl<T: ValueLike<Type: AsStruct + AsBlock> + ?Sized> BlockLike for T {
     fn block() -> Block {
-        Block {
-            description: T::description(),
-            ..<T::Type as AsBlock>::content()
-        }
+        T::Type::SHAPE.block(T::description(), &mut Vec::new())
     }
 }
 

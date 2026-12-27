@@ -380,7 +380,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             #(const VERSION: i64 = #version;)*
             const DEPRECATED: bool = #deprecated;
 
-            fn fields<__V: ::tf_provider::schema::types::FieldVisitor<Self>>(__visitor: __V) {
+            fn fields(__visitor: ::tf_provider::schema::types::FieldVisitor<'_, Self>) {
                 #(const { #generic_checks };)*
                 #(#fields)*
                 let _ = __visitor;

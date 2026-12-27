@@ -22,11 +22,11 @@
 mod impls;
 pub(crate) mod private;
 pub(crate) mod sealed;
+mod shape;
 #[cfg(test)]
 mod tests;
 pub mod types;
 mod value_like;
-mod visitors;
 
 use std::{collections::HashMap, fmt::Display, hash::Hash};
 

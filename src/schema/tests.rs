@@ -866,7 +866,7 @@ fn manual_struct() {
         }
     }
     impl<T: AttributeLike, B: BlockLike> StructType for Manual<T, B> {
-        fn fields<V: FieldVisitor<Self>>(visitor: V) {
+        fn fields(visitor: FieldVisitor<'_, Self>) {
             visitor
                 .attribute(optional("value"), |manual| &manual.value)
                 .attribute(optional("pair"), |manual| &manual.pair)
@@ -908,7 +908,7 @@ macro_rules! invalid_struct {
                 type Type = types::StructWithBlocks<Self>;
             }
             impl StructType for Invalid {
-                fn fields<V: FieldVisitor<Self>>(visitor: V) {
+                fn fields(visitor: FieldVisitor<'_, Self>) {
                     visitor
                         .attribute(optional("a"), |value| &value.0)
                         .block(BlockInfo::new($name), |value| &value.1);
@@ -1031,7 +1031,7 @@ fn write_only_not_null() {
         type Type = types::Struct<Self>;
     }
     impl StructType for Invalid {
-        fn fields<V: FieldVisitor<Self>>(visitor: V) {
+        fn fields(visitor: FieldVisitor<'_, Self>) {
             let info = AttributeInfo::new("secret", AttributeConstraint::RequiredWriteOnly);
             visitor.attribute(info, |value| &value.0);
         }
@@ -1104,4 +1104,67 @@ fn nested_attributes_have_no_type() {
     let nested = converted[0].nested_type.as_ref().unwrap();
     assert_eq!(nested.attributes[0].r#type, b"\"string\"");
     assert!(nested.attributes[0].nested_type.is_none());
+}
+
+/// The structure is an object everywhere it is used, without repeating it
+#[test]
+fn object_structure() {
+    struct Pair {
+        key: Value<String>,
+        other: Value<Even>,
+    }
+    impl ValueLike for Pair {
+        type Type = types::Object<Self>;
+
+        fn validate(&self, diags: &mut Diagnostics, path: AttributePath) {
+            self.validate_fields(diags, &path);
+        }
+    }
+    impl StructType for Pair {
+        fn fields(visitor: FieldVisitor<'_, Self>) {
+            visitor
+                .attribute(optional("key"), |pair| &pair.key)
+                .attribute(optional("other"), |pair| &pair.other);
+        }
+    }
+
+    let object = AttributeType::Object(map! {
+        "key" => AttributeType::String,
+        "other" => AttributeType::Number,
+    });
+    assert_eq!(Value::<Pair>::attribute_type(), object);
+    let pairs = vec![Pair {
+        key: Value::Null,
+        other: Value::Value(Even(1)),
+    }];
+    assert_eq!(
+        Vec::<Pair>::attribute_type(),
+        AttributeType::List(object.into())
+    );
+    check_errors(&pairs, &[("[0].other", "odd")]);
+}
+
+/// Two types can have the same name, even if one contains the other
+#[test]
+fn same_name() {
+    macro_rules! layer {
+        ($inner:ty) => {{
+            #[derive(Schema)]
+            struct Layer {
+                inner: Value<$inner>,
+            }
+            Schema::of::<Layer>().block.attributes["inner"]
+                .attr_type
+                .clone()
+        }};
+    }
+    #[derive(Schema)]
+    struct Layer {
+        value: Value<i64>,
+    }
+    type Inner = Layer;
+    let AttributeType::AttributeSingle(attributes) = layer!(Inner) else {
+        panic!("not a structure");
+    };
+    assert_eq!(attributes["value"].attr_type, AttributeType::Number);
 }

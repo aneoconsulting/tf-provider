@@ -28,7 +28,14 @@ impl ValueLike for OtherStructure {
 }
 
 impl StructType for OtherStructure {
-    fn fields<V: FieldVisitor<Self>>(_: V) {}
+    fn fields(_: FieldVisitor<'_, Self>) {}
+}
+
+/// Nothing gives the fields
+struct WithoutFields;
+
+impl ValueLike for WithoutFields {
+    type Type = Struct<Self>;
 }
 
 /// The Terraform type must be `StructWithBlocks<Self>`
@@ -41,7 +48,7 @@ impl ValueLike for UndeclaredBlocks {
 }
 
 impl StructType for UndeclaredBlocks {
-    fn fields<V: FieldVisitor<Self>>(visitor: V) {
+    fn fields(visitor: FieldVisitor<'_, Self>) {
         visitor.block(BlockInfo::new("port"), |value| &value.port);
     }
 }

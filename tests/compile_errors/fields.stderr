@@ -102,11 +102,11 @@ error[E0277]: `NotValue` cannot be used as an attribute
              (A, B, C, D, E, F, G, H)
            and $N others
    = note: required for `NotValue` to implement `AttributeLike`
-note: required by a bound in `attribute`
+note: required by a bound in `FieldVisitor::<'_, S>::attribute`
   --> src/schema/types.rs
    |
-   |     fn attribute<T: AttributeLike>(self, info: AttributeInfo, get: impl Fn(&S) -> &T) -> Self;
-   |                     ^^^^^^^^^^^^^ required by this bound in `FieldVisitor::attribute`
+   |     pub fn attribute<T: AttributeLike>(self, info: AttributeInfo, get: impl Fn(&S) -> &T) -> Self {
+   |                         ^^^^^^^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::attribute`
    = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `StructWithBlocks<WithBlocks>` cannot be used as an attribute
@@ -130,11 +130,11 @@ error[E0277]: `StructWithBlocks<WithBlocks>` cannot be used as an attribute
              tf_provider::schema::types::Object<T>
              tf_provider::schema::types::Set<T>
    = note: required for `tf_provider::value::Value<WithBlocks>` to implement `AttributeLike`
-note: required by a bound in `attribute`
+note: required by a bound in `FieldVisitor::<'_, S>::attribute`
   --> src/schema/types.rs
    |
-   |     fn attribute<T: AttributeLike>(self, info: AttributeInfo, get: impl Fn(&S) -> &T) -> Self;
-   |                     ^^^^^^^^^^^^^ required by this bound in `FieldVisitor::attribute`
+   |     pub fn attribute<T: AttributeLike>(self, info: AttributeInfo, get: impl Fn(&S) -> &T) -> Self {
+   |                         ^^^^^^^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::attribute`
    = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `StructWithBlocks<WithBlocks>` cannot be used as an attribute
@@ -188,11 +188,11 @@ error[E0277]: `StructWithBlocks<WithBlocks>` cannot be used as an attribute
    = note: required for `(tf_provider::value::Value<i64>, tf_provider::value::Value<WithBlocks>)` to implement `ValueLike`
    = note: 1 redundant requirement hidden
    = note: required for `tf_provider::value::Value<(tf_provider::value::Value<i64>, tf_provider::value::Value<WithBlocks>)>` to implement `AttributeLike`
-note: required by a bound in `attribute`
+note: required by a bound in `FieldVisitor::<'_, S>::attribute`
   --> src/schema/types.rs
    |
-   |     fn attribute<T: AttributeLike>(self, info: AttributeInfo, get: impl Fn(&S) -> &T) -> Self;
-   |                     ^^^^^^^^^^^^^ required by this bound in `FieldVisitor::attribute`
+   |     pub fn attribute<T: AttributeLike>(self, info: AttributeInfo, get: impl Fn(&S) -> &T) -> Self {
+   |                         ^^^^^^^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::attribute`
    = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: the blocks of the structure would be lost
@@ -210,11 +210,11 @@ error[E0277]: the blocks of the structure would be lost
              tf_provider::schema::types::Object<T>
    = note: required for `tf_provider::schema::types::Object<WithBlocks>` to implement `schema::sealed::AsAttribute`
    = note: required for `tf_provider::schema::types::Object<WithBlocks>` to implement `AttributeLike`
-note: required by a bound in `typed`
+note: required by a bound in `FieldVisitor::<'_, S>::typed`
   --> src/schema/types.rs
    |
-   |     fn typed<T: AttributeLike>(self, info: AttributeInfo) -> Self;
-   |                 ^^^^^^^^^^^^^ required by this bound in `FieldVisitor::typed`
+   |     pub fn typed<T: AttributeLike>(self, info: AttributeInfo) -> Self {
+   |                     ^^^^^^^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::typed`
 
 error[E0277]: `tf_provider::schema::types::Number` cannot be used as a block
   --> tests/compile_errors/fields.rs:47:12
@@ -231,11 +231,11 @@ error[E0277]: `tf_provider::schema::types::Number` cannot be used as a block
              tf_provider::schema::types::List<T>
              tf_provider::schema::types::Map<T>
              tf_provider::schema::types::Set<T>
-note: required by a bound in `tf_provider::schema::types::FieldVisitor::block`
+note: required by a bound in `FieldVisitor::<'_, S>::block`
   --> src/schema/types.rs
    |
-   |     fn block<T: ValueLike<Type: AsBlock>>(self, info: BlockInfo, get: impl Fn(&S) -> &T) -> Self
-   |                                 ^^^^^^^ required by this bound in `FieldVisitor::block`
+   |     pub fn block<T: ValueLike<Type: AsBlock>>(self, info: BlockInfo, get: impl Fn(&S) -> &T) -> Self
+   |                                     ^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::block`
    = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `tf_provider::schema::types::Number` cannot be used as a block
@@ -305,11 +305,11 @@ error[E0277]: `Vec<Port>` cannot be used as a block
    = note: only the structures can be used as blocks: derive `Schema`, or implement `StructType`
    = help: the trait `AsBlock` is implemented for `tf_provider::schema::types::List<T>`
    = note: required for `tf_provider::schema::types::List<Vec<Port>>` to implement `AsBlock`
-note: required by a bound in `tf_provider::schema::types::FieldVisitor::block`
+note: required by a bound in `FieldVisitor::<'_, S>::block`
   --> src/schema/types.rs
    |
-   |     fn block<T: ValueLike<Type: AsBlock>>(self, info: BlockInfo, get: impl Fn(&S) -> &T) -> Self
-   |                                 ^^^^^^^ required by this bound in `FieldVisitor::block`
+   |     pub fn block<T: ValueLike<Type: AsBlock>>(self, info: BlockInfo, get: impl Fn(&S) -> &T) -> Self
+   |                                     ^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::block`
    = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `Vec<Port>` cannot be used as a block

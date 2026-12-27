@@ -21,7 +21,7 @@ note: required by a bound in `tf_provider::schema::ValueLike::Type`
    |     type Type: Type;
    |                ^^^^ required by this bound in `ValueLike::Type`
 
-error[E0271]: type mismatch resolving `<Struct<Port> as HasFields>::Content == OtherStructure`
+error[E0271]: type mismatch resolving `<Struct<Port> as AsStruct>::Content == OtherStructure`
   --> tests/compile_errors/manual.rs:30:6
    |
 30 | impl StructType for OtherStructure {
@@ -30,27 +30,45 @@ error[E0271]: type mismatch resolving `<Struct<Port> as HasFields>::Content == O
 note: required by a bound in `StructType`
   --> src/schema/types.rs
    |
-   | pub trait StructType: Sized + ValueLike<Type: HasFields<Content = Self>> {
-   |                                                         ^^^^^^^^^^^^^^ required by this bound in `StructType`
+   | pub trait StructType: Sized + ValueLike<Type: AsStruct<Content = Self>> {
+   |                                                        ^^^^^^^^^^^^^^ required by this bound in `StructType`
+
+error[E0277]: the trait bound `WithoutFields: StructType` is not satisfied
+  --> tests/compile_errors/manual.rs:38:17
+   |
+38 |     type Type = Struct<Self>;
+   |                 ^^^^^^^^^^^^ the trait `StructType` is not implemented for `WithoutFields`
+   |
+   = help: the following other types implement trait `StructType`:
+             OtherStructure
+             Port
+             StructEmpty
+             UndeclaredBlocks
+   = note: required for `Struct<WithoutFields>` to implement `schema::sealed::Type`
+note: required by a bound in `tf_provider::schema::ValueLike::Type`
+  --> src/schema/value_like.rs
+   |
+   |     type Type: Type;
+   |                ^^^^ required by this bound in `ValueLike::Type`
 
 error[E0271]: type mismatch resolving `<UndeclaredBlocks as ValueLike>::Type == StructWithBlocks<UndeclaredBlocks>`
-  --> tests/compile_errors/manual.rs:45:17
+  --> tests/compile_errors/manual.rs:52:17
    |
-45 |         visitor.block(BlockInfo::new("port"), |value| &value.port);
+52 |         visitor.block(BlockInfo::new("port"), |value| &value.port);
    |                 ^^^^^ type mismatch resolving `<UndeclaredBlocks as ValueLike>::Type == StructWithBlocks<UndeclaredBlocks>`
    |
 note: expected this to be `StructWithBlocks<UndeclaredBlocks>`
-  --> tests/compile_errors/manual.rs:40:17
+  --> tests/compile_errors/manual.rs:47:17
    |
-40 |     type Type = Struct<Self>;
+47 |     type Type = Struct<Self>;
    |                 ^^^^^^^^^^^^
    = note: expected struct `StructWithBlocks<UndeclaredBlocks>`
               found struct `Struct<UndeclaredBlocks>`
-note: required by a bound in `tf_provider::schema::types::FieldVisitor::block`
+note: required by a bound in `FieldVisitor::<'_, S>::block`
   --> src/schema/types.rs
    |
-   |     fn block<T: ValueLike<Type: AsBlock>>(self, info: BlockInfo, get: impl Fn(&S) -> &T) -> Self
-   |        ----- required by a bound in this associated function
+   |     pub fn block<T: ValueLike<Type: AsBlock>>(self, info: BlockInfo, get: impl Fn(&S) -> &T) -> Self
+   |            ----- required by a bound in this associated function
    |     where
-   |         S: ValueLike<Type = StructWithBlocks<S>>;
-   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `FieldVisitor::block`
+   |         S: ValueLike<Type = StructWithBlocks<S>>,
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::block`

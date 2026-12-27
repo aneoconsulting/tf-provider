@@ -23,8 +23,8 @@ use std::marker::PhantomData;
 
 use super::{
     AttributeConstraint, AttributeLike, ValueLike,
-    sealed::{AsBlock, HasFields, SchemaCallbacks},
-    visitors::ValidateVisitor,
+    sealed::{AsBlock, AsStruct},
+    shape::{Field, Of},
 };
 use crate::{AttributePath, Diagnostics};
 
@@ -89,7 +89,7 @@ pub type Tuple<T> = T;
 /// }
 ///
 /// impl StructType for Server {
-///     fn fields<V: FieldVisitor<Self>>(visitor: V) {
+///     fn fields(visitor: FieldVisitor<'_, Self>) {
 ///         let name = AttributeInfo::new("name", AttributeConstraint::Required);
 ///         let port = AttributeInfo::new("port", AttributeConstraint::Optional);
 ///         visitor
@@ -100,7 +100,7 @@ pub type Tuple<T> = T;
 ///
 /// assert_eq!(Schema::of::<Server>().block.attributes.len(), 2);
 /// ```
-pub trait StructType: Sized + ValueLike<Type: HasFields<Content = Self>> {
+pub trait StructType: Sized + ValueLike<Type: AsStruct<Content = Self>> {
     /// Version of the schema
     const VERSION: i64 = 1;
     /// Is the structure deprecated when it is used as a block
@@ -109,26 +109,48 @@ pub trait StructType: Sized + ValueLike<Type: HasFields<Content = Self>> {
     /// Visit all the attributes, and all the nested blocks
     ///
     /// The visit must not depend on anything: the library uses it for the schema, and for the values.
-    fn fields<V: FieldVisitor<Self>>(visitor: V);
+    fn fields(visitor: FieldVisitor<'_, Self>);
 
     /// Validate each field by its type, including the nested blocks
     ///
     /// It must be called by [`ValueLike::validate`], that can also have its own rules.
     fn validate_fields(&self, diags: &mut Diagnostics, path: &AttributePath) {
-        Self::fields(ValidateVisitor {
-            value: self,
-            diags,
-            path,
-        });
+        Self::fields(FieldVisitor(&mut |field, validate| {
+            let mut path = path.clone().attribute(field.name);
+            if field.attribute.is_none() && field.value.is_optional_block() {
+                path = path.index(0);
+            }
+            validate(self, diags, path);
+        }));
     }
 }
 
 /// Visitor of the fields of the structure `S`
 ///
-/// It is only implemented by the library.
-pub trait FieldVisitor<S>: SchemaCallbacks + Sized {
+/// It is only created by the library.
+pub struct FieldVisitor<'a, S>(pub(super) &'a mut dyn FnMut(&Field, &Validate<'_, S>));
+
+/// Validate a field of the structure `S` by its type
+type Validate<'a, S> = dyn Fn(&S, &mut Diagnostics, AttributePath) + 'a;
+
+impl<S> FieldVisitor<'_, S> {
     /// Visit an attribute, `get` giving the field of the structure
-    fn attribute<T: AttributeLike>(self, info: AttributeInfo, get: impl Fn(&S) -> &T) -> Self;
+    pub fn attribute<T: AttributeLike>(self, info: AttributeInfo, get: impl Fn(&S) -> &T) -> Self {
+        // A write-only attribute is always null in the plan
+        assert!(
+            T::NULLABLE || matches!(info.constraint, AttributeConstraint::Required),
+            "the attribute `{}` can be null, but not its type",
+            info.name
+        );
+        self.field::<T>(
+            info.name,
+            info.description,
+            Some(info),
+            &|value, diags, path| {
+                get(value).validate(diags, path);
+            },
+        )
+    }
 
     /// Visit an attribute whose Rust type is not [`ValueLike`], `T` being its Terraform type,
     /// or a type that has the same one
@@ -150,15 +172,44 @@ pub trait FieldVisitor<S>: SchemaCallbacks + Sized {
     ///
     /// The Rust type must be serialized as the Terraform type: the library cannot check it.
     /// The attribute is not validated by its type.
-    fn typed<T: AttributeLike>(self, info: AttributeInfo) -> Self;
+    pub fn typed<T: AttributeLike>(self, info: AttributeInfo) -> Self {
+        self.field::<T>(info.name, info.description, Some(info), &|_, _, _| {})
+    }
 
     /// Visit a nested block, `get` giving the field of the structure
     ///
     /// The type of the field is [`BlockLike`](super::BlockLike), or a collection of them.
     /// The Terraform type of the structure must be [`StructWithBlocks`].
-    fn block<T: ValueLike<Type: AsBlock>>(self, info: BlockInfo, get: impl Fn(&S) -> &T) -> Self
+    pub fn block<T: ValueLike<Type: AsBlock>>(self, info: BlockInfo, get: impl Fn(&S) -> &T) -> Self
     where
-        S: ValueLike<Type = StructWithBlocks<S>>;
+        S: ValueLike<Type = StructWithBlocks<S>>,
+    {
+        assert!(
+            Of::<T>::ELEMENT.accepts_blocks(),
+            "the blocks `{}` can be unknown, but not their type",
+            info.name
+        );
+        self.field::<T>(info.name, info.description, None, &|value, diags, path| {
+            get(value).validate(diags, path);
+        })
+    }
+
+    fn field<T: ValueLike>(
+        self,
+        name: &'static str,
+        description: &'static str,
+        attribute: Option<AttributeInfo>,
+        validate: &Validate<'_, S>,
+    ) -> Self {
+        let field = Field {
+            name,
+            description,
+            attribute,
+            value: &Of::<T>::ELEMENT,
+        };
+        (self.0)(&field, validate);
+        self
+    }
 }
 
 /// Information about an attribute that is not given by its type
