@@ -36,10 +36,12 @@ pub(crate) mod serde_unknown {
     }
 }
 
+/// All the values, if none of them is missing
 pub trait OptionFactor {
     type Output;
     fn factor(self) -> Self::Output;
 }
+/// Each value separately
 pub trait OptionExpand {
     type Output;
     fn expand(self) -> Self::Output;
@@ -76,64 +78,35 @@ where
     }
 }
 
-macro_rules! count{
-    () => (0usize);
-    ( $x:tt $($xs:tt)* ) => (1usize + count!($($xs)*))
+/// Call a macro for all the sizes of tuples, up to 16 like serde
+macro_rules! tuple_sizes {
+    ($macro:ident) => {
+        tuple_sizes!($macro [] A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7 I 8 J 9 K 10 L 11 M 12 N 13 O 14 P 15);
+    };
+    ($macro:ident [$($done:tt)*]) => {};
+    ($macro:ident [$($done:tt)*] $name:ident $index:tt $($rest:tt)*) => {
+        $macro!($($done)* $name $index);
+        tuple_sizes!($macro [$($done)* $name $index] $($rest)*);
+    };
 }
-macro_rules! impl_all {
-    ($($e:ident)+) => {impl_all!(count!($($e)+); $($e)+);};
-    ($n:expr; $($e:ident)+) => {
 
-        impl<T> OptionFactor for [Option<T>; $n] {
-            type Output = Option<[T; $n]>;
-            #[allow(non_snake_case)]
+macro_rules! option_tuple {
+    ($($name:ident $index:tt)*) => {
+        impl<$($name),*> OptionFactor for ($(Option<$name>,)*) {
+            type Output = Option<($($name,)*)>;
             fn factor(self) -> Self::Output {
-                let [$($e,)+] = self;
-                Some([$($e?,)+])
+                Some(($(self.$index?,)*))
             }
         }
-        impl<$($e),+> OptionFactor for ($(Option<$e>,)+) {
-            type Output = Option<($($e,)+)>;
-            #[allow(non_snake_case)]
-            fn factor(self) -> Self::Output {
-                let ($($e,)+) = self;
-                Some(($($e?,)+))
-            }
-        }
-        impl<T> OptionExpand for Option<[T; $n]> {
-            type Output = [Option<T>; $n];
-            #[allow(non_snake_case)]
+        impl<$($name),*> OptionExpand for Option<($($name,)*)> {
+            type Output = ($(Option<$name>,)*);
             fn expand(self) -> Self::Output {
-                if let Some([$($e,)+]) = self {
-                    [$(Some($e),)+]
-                } else {
-                    Default::default()
-                }
-            }
-        }
-        impl<$($e),+> OptionExpand for Option<($($e,)+)> {
-            type Output = ($(Option<$e>,)+);
-            #[allow(non_snake_case)]
-            fn expand(self) -> Self::Output {
-                if let Some(($($e,)+)) = self {
-                    ($(Some($e),)+)
-                } else {
-                    Default::default()
+                match self {
+                    Some(values) => ($(Some(values.$index),)*),
+                    None => ($(None::<$name>,)*),
                 }
             }
         }
     };
 }
-
-impl_all!(A);
-impl_all!(A B);
-impl_all!(A B C);
-impl_all!(A B C D);
-impl_all!(A B C D E);
-impl_all!(A B C D E F);
-impl_all!(A B C D E F G);
-impl_all!(A B C D E F G H);
-impl_all!(A B C D E F G H I);
-impl_all!(A B C D E F G H I J);
-impl_all!(A B C D E F G H I J K);
-impl_all!(A B C D E F G H I J K L);
+tuple_sizes!(option_tuple);
