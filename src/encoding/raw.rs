@@ -18,7 +18,10 @@
 
 use std::marker::PhantomData;
 
-use super::{de::Typed, ser::to_plain};
+use super::{
+    de::Typed,
+    ser::{DYNAMIC_NAME, to_plain},
+};
 use crate::{attribute_path::AttributePath, diagnostics::Diagnostics, tfplugin6};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeSeed, ser::Error as _};
 use serde_path_to_error::Segment;
@@ -60,6 +63,8 @@ pub(crate) fn decode<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
                 Segment::Seq { index } => attribute.add_index(*index as i64),
                 // Struct fields and map keys cannot be distinguished
                 Segment::Map { key } => attribute.add_attribute(key.clone()),
+                // Not an attribute
+                Segment::Enum { variant } if variant == DYNAMIC_NAME => &mut attribute,
                 Segment::Enum { .. } | Segment::Unknown => break,
             };
         }

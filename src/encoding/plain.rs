@@ -19,7 +19,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
-    fmt,
+    fmt, iter,
 };
 
 use serde::{
@@ -37,7 +37,7 @@ use serde::{
 use crate::{
     encoding::{
         de::{exact_float, inexact},
-        ser::to_plain,
+        ser::{DYNAMIC_NAME, to_plain},
     },
     schema::AttributeType,
     utils::serde_unknown,
@@ -99,21 +99,39 @@ impl<'de> Deserialize<'de> for Type {
 
 impl AttributeType {
     /// Type of an element of a list, a set, or a tuple
-    pub(crate) fn element(&self, index: usize) -> &Self {
+    pub(crate) fn element(&self, index: usize) -> Option<&Self> {
         match self {
-            Self::List(ty) | Self::Set(ty) => ty,
-            Self::Tuple(types) => types.get(index).unwrap_or(&Self::Any),
-            _ => &Self::Any,
+            Self::List(ty) | Self::Set(ty) => Some(ty),
+            Self::Tuple(types) => types.get(index),
+            _ => None,
         }
     }
 
     /// Type of an attribute of an object, or an element of a map
-    pub(crate) fn attribute(&self, name: &str) -> &Self {
+    pub(crate) fn attribute(&self, name: &str) -> Option<&Self> {
         match self {
-            Self::Map(ty) => ty,
-            Self::Object(types) => types.get(name).unwrap_or(&Self::Any),
-            _ => &Self::Any,
+            Self::Map(ty) => Some(ty),
+            Self::Object(types) => types.get(name),
+            _ => None,
         }
+    }
+
+    /// Same kind of collection for elements of other types, if they all have the same one
+    pub(crate) fn with_elements<'a>(
+        &'a self,
+        types: impl IntoIterator<Item = &'a Self>,
+    ) -> Option<Self> {
+        let (kind, ty): (fn(_) -> _, _) = match self {
+            Self::List(ty) => (Self::List, ty),
+            Self::Set(ty) => (Self::Set, ty),
+            Self::Map(ty) => (Self::Map, ty),
+            _ => return None,
+        };
+        let mut types = types.into_iter();
+        let first = types.next().unwrap_or(ty);
+        types
+            .all(|ty| ty == first)
+            .then(|| kind(first.clone().into()))
     }
 }
 
@@ -129,7 +147,7 @@ pub(crate) enum Plain<'a> {
     Map(BTreeMap<Cow<'a, str>, Plain<'a>>),
     /// Encoded type of the next value, the other values are never binary for Terraform
     Bytes(Cow<'a, [u8]>),
-    /// Value with its type: `[type, value]`
+    /// Value with its type: `[type, value]`, the type being [`Any`](AttributeType::Any) if it is not decided
     Dynamic(AttributeType, Box<Plain<'a>>),
 }
 
@@ -146,54 +164,25 @@ impl Plain<'_> {
             && let Ok(Type(ty)) = serde_json::from_slice(ty)
             && let Some(value) = list.pop()
         {
-            return Self::Dynamic(ty, value.into());
+            return match (ty, value) {
+                (AttributeType::Any, value @ (Self::Null | Self::Unknown)) => value,
+                (ty, value) => Self::Dynamic(ty, value.into()),
+            };
         }
         Self::List(list)
-    }
-
-    /// Type of the same value in a configuration
-    pub(crate) fn ty(&self) -> AttributeType {
-        match self {
-            Self::Null | Self::Unknown | Self::Bytes(_) => AttributeType::Any,
-            Self::Bool(_) => AttributeType::Bool,
-            Self::Int(_) | Self::Float(_) => AttributeType::Number,
-            Self::String(_) => AttributeType::String,
-            Self::List(list) => AttributeType::Tuple(list.iter().map(Self::ty).collect()),
-            Self::Map(map) => {
-                AttributeType::Object(map.iter().map(|(k, v)| (k.to_string(), v.ty())).collect())
-            }
-            Self::Dynamic(ty, _) => ty.clone(),
-        }
-    }
-
-    /// Same value without its nested types, and without copying the strings
-    pub(crate) fn borrowed(&self) -> Plain<'_> {
-        match self {
-            Self::Null => Plain::Null,
-            Self::Unknown => Plain::Unknown,
-            Self::Bool(value) => Plain::Bool(*value),
-            Self::Int(value) => Plain::Int(*value),
-            Self::Float(value) => Plain::Float(*value),
-            Self::String(value) => Plain::String(Cow::Borrowed(value)),
-            Self::Bytes(value) => Plain::Bytes(Cow::Borrowed(value)),
-            Self::List(list) => Plain::List(list.iter().map(Self::borrowed).collect()),
-            Self::Map(map) => {
-                let map = map.iter();
-                Plain::Map(
-                    map.map(|(k, v)| (Cow::Borrowed(&**k), v.borrowed()))
-                        .collect(),
-                )
-            }
-            Self::Dynamic(_, value) => value.borrowed(),
-        }
     }
 
     /// Representation of the value for the type `ty`, or an error if it has another type
     ///
     /// A number can be encoded as a string.
-    /// The null attributes that are not in an object are removed: they were not in the configuration.
+    /// The missing attributes of an object are null.
     pub(crate) fn conform(self, ty: &AttributeType) -> Result<Self, String> {
         Ok(match (self, ty) {
+            // The type of this part is sent with it
+            (Self::Dynamic(own, value), AttributeType::Any) if own != AttributeType::Any => {
+                let value = value.conform(&own)?;
+                Self::Dynamic(own, value.into())
+            }
             (Self::Dynamic(_, value), ty) => value.conform(ty)?,
             (value @ (Self::Null | Self::Unknown), _)
             | (value @ Self::Bool(_), AttributeType::Bool)
@@ -215,19 +204,20 @@ impl Plain<'_> {
                 let map = map.into_iter().map(|(k, v)| Ok((k, v.conform(ty)?)));
                 Self::Map(map.collect::<Result<_, String>>()?)
             }
-            (Self::Map(map), AttributeType::Object(types))
-                if types.keys().all(|name| map.contains_key(&**name)) =>
-            {
-                let mut object = BTreeMap::new();
-                for (name, value) in map {
-                    match (types.get(&*name), value) {
-                        (Some(ty), value) => object.insert(name, value.conform(ty)?),
-                        (None, Self::Null) => None,
-                        (None, _) => return Err(format!("unexpected attribute `{name}`")),
-                    };
+            (Self::Map(mut map), AttributeType::Object(types)) => {
+                let object = types.iter().map(|(name, ty)| {
+                    let (name, value) = map
+                        .remove_entry(&**name)
+                        .unwrap_or_else(|| (name.clone().into(), Self::Null));
+                    Ok((name, value.conform(ty)?))
+                });
+                let object = object.collect::<Result<_, String>>()?;
+                if let Some(name) = map.keys().next() {
+                    return Err(format!("unexpected attribute `{name}`"));
                 }
                 Self::Map(object)
             }
+            (_, AttributeType::Any) => return Err("expected a value with its type".into()),
             (_, ty) => return Err(format!("the value does not have the type {ty}")),
         })
     }
@@ -274,7 +264,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for Plain<'a> {
     }
 }
 
-struct PlainVisitor;
+pub(crate) struct PlainVisitor;
 
 impl<'de> Visitor<'de> for PlainVisitor {
     type Value = Plain<'de>;
@@ -357,9 +347,9 @@ impl<'de> Deserializer<'de> for Plain<'de> {
             Plain::List(list) => SeqDeserializer::new(list.into_iter()).deserialize_any(visitor),
             Plain::Map(map) => MapDeserializer::new(map.into_iter()).deserialize_any(visitor),
             Plain::Bytes(value) => visitor.visit_byte_buf(value.into_owned()),
-            Plain::Dynamic(ty, value) => {
-                let pair = [Plain::from(&ty), *value];
-                visitor.visit_seq(SeqDeserializer::new(pair.into_iter()))
+            Plain::Dynamic(_, value) => {
+                let content = MapDeserializer::new(iter::once((DYNAMIC_NAME, *value)));
+                visitor.visit_enum(MapAccessDeserializer::new(content))
             }
         }
     }

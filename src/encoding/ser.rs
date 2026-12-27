@@ -31,14 +31,52 @@ use super::plain::Plain;
 
 /// Convert a value without losing its numbers
 pub(crate) fn to_plain<T: Serialize + ?Sized>(value: &T) -> Result<Plain<'static>, Error> {
-    value.serialize(PlainSerializer)
+    value.serialize(PlainSerializer::default())
 }
 
-struct PlainSerializer;
+/// Convert the content of a [`Dynamic`](crate::value::Dynamic), the nested ones being left as they are
+pub(crate) fn to_plain_content<T: Serialize + ?Sized>(value: &T) -> Result<Plain<'static>, Error> {
+    value.serialize(PlainSerializer {
+        nested: true,
+        ..Default::default()
+    })
+}
+
+/// Name with which [`Dynamic`](crate::value::Dynamic) is recognized
+///
+/// The whole type is only known by the outermost one. The others give what they contain:
+/// they are serialized again as not human readable, and they are deserialized as a variant with this name.
+pub(crate) const DYNAMIC_NAME: &str = "$tf_provider::Dynamic";
+
+#[derive(Clone, Copy, Default)]
+struct PlainSerializer {
+    /// Inside a dynamic value
+    nested: bool,
+    /// The value is itself a nested dynamic value
+    dynamic: bool,
+}
+
+impl PlainSerializer {
+    fn content<T: Serialize + ?Sized>(self, value: &T) -> Result<Plain<'static>, Error> {
+        value.serialize(Self {
+            dynamic: false,
+            ..self
+        })
+    }
+
+    fn collection<C: Default>(self, variant: Option<&'static str>) -> Result<Collection<C>, Error> {
+        Ok(Collection {
+            serializer: self,
+            content: C::default(),
+            key: "".into(),
+            variant,
+        })
+    }
+}
 
 /// Content of a collection, or of the variant of an enumeration
-#[derive(Default)]
 struct Collection<C> {
+    serializer: PlainSerializer,
     content: C,
     key: Cow<'static, str>,
     variant: Option<&'static str>,
@@ -72,6 +110,10 @@ impl Serializer for PlainSerializer {
     type SerializeMap = Map;
     type SerializeStruct = Map;
     type SerializeStructVariant = Map;
+
+    fn is_human_readable(&self) -> bool {
+        !self.dynamic
+    }
 
     integers! {
         serialize_i8(i8);
@@ -120,7 +162,7 @@ impl Serializer for PlainSerializer {
         Ok(Plain::Null)
     }
     fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<Self::Ok, Error> {
-        to_plain(value)
+        self.content(value)
     }
     fn serialize_unit(self) -> Result<Self::Ok, Error> {
         Ok(Plain::Null)
@@ -144,7 +186,13 @@ impl Serializer for PlainSerializer {
         if name == rmp_serde::MSGPACK_EXT_STRUCT_NAME {
             return Ok(Plain::Unknown);
         }
-        to_plain(value)
+        if name == DYNAMIC_NAME {
+            return value.serialize(Self {
+                dynamic: self.nested,
+                ..self
+            });
+        }
+        self.content(value)
     }
     fn serialize_newtype_variant<T: Serialize + ?Sized>(
         self,
@@ -153,16 +201,16 @@ impl Serializer for PlainSerializer {
         name: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Error> {
-        variant(Some(name), to_plain(value)?)
+        variant(Some(name), self.content(value)?)
     }
     fn serialize_seq(self, _: Option<usize>) -> Result<List, Error> {
-        Ok(List::default())
+        self.collection(None)
     }
     fn serialize_tuple(self, _: usize) -> Result<List, Error> {
-        Ok(List::default())
+        self.collection(None)
     }
     fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<List, Error> {
-        Ok(List::default())
+        self.collection(None)
     }
     fn serialize_tuple_variant(
         self,
@@ -171,16 +219,13 @@ impl Serializer for PlainSerializer {
         name: &'static str,
         _: usize,
     ) -> Result<List, Error> {
-        Ok(List {
-            variant: Some(name),
-            ..List::default()
-        })
+        self.collection(Some(name))
     }
     fn serialize_map(self, _: Option<usize>) -> Result<Map, Error> {
-        Ok(Map::default())
+        self.collection(None)
     }
     fn serialize_struct(self, _: &'static str, _: usize) -> Result<Map, Error> {
-        Ok(Map::default())
+        self.collection(None)
     }
     fn serialize_struct_variant(
         self,
@@ -189,10 +234,7 @@ impl Serializer for PlainSerializer {
         name: &'static str,
         _: usize,
     ) -> Result<Map, Error> {
-        Ok(Map {
-            variant: Some(name),
-            ..Map::default()
-        })
+        self.collection(Some(name))
     }
 }
 
@@ -203,7 +245,7 @@ macro_rules! lists {
             type Error = Error;
 
             fn $method<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
-                self.content.push(to_plain(value)?);
+                self.content.push(self.serializer.content(value)?);
                 Ok(())
             }
             fn end(self) -> Result<Self::Ok, Error> {
@@ -230,7 +272,7 @@ macro_rules! structures {
                 name: &'static str,
                 value: &T,
             ) -> Result<(), Error> {
-                self.content.insert(name.into(), to_plain(value)?);
+                self.content.insert(name.into(), self.serializer.content(value)?);
                 Ok(())
             }
             fn end(self) -> Result<Self::Ok, Error> {
@@ -256,7 +298,7 @@ impl SerializeMap for Map {
     }
     fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
         let key = std::mem::take(&mut self.key);
-        self.content.insert(key, to_plain(value)?);
+        self.content.insert(key, self.serializer.content(value)?);
         Ok(())
     }
     fn end(self) -> Result<Self::Ok, Error> {

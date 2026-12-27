@@ -312,77 +312,119 @@ impl Shape {
         }
     }
 
-    /// Type of a value inside a dynamic one, inferred only where the schema does not specify it
-    pub(crate) fn type_of(&self, value: &Plain) -> AttributeType {
-        match (self, value) {
-            // Some attributes can be missing, and others can be unknown to the schema
-            (Self::Structure(structure), Plain::Map(attributes)) => {
-                let mut types = HashMap::new();
-                (structure.fields)(&mut |field| {
-                    if let Some(value) = attributes.get(field.name) {
-                        types.insert(field.name.to_string(), field.value.shape.type_of(value));
-                    }
+    /// Whole type of a value, that includes the ones of the nested values, and its representation for this type
+    pub(crate) fn resolve<'a>(
+        &self,
+        mut value: Plain<'a>,
+        received: Option<&AttributeType>,
+    ) -> Result<(AttributeType, Plain<'a>), String> {
+        let ty = self.type_of(&mut value, received);
+        let value = value.conform(&ty)?;
+        Ok((ty, value))
+    }
+
+    /// Type of a value inside a dynamic one, given the type that was received at the same place
+    ///
+    /// A collection keeps the kind that was received if its elements allow it.
+    /// Otherwise, the type is the one of the schema, or it is inferred if the schema does not specify it.
+    fn type_of(&self, value: &mut Plain, received: Option<&AttributeType>) -> AttributeType {
+        use AttributeType::{Any, Bool, List, Map, Number, Object, Set, String, Tuple};
+
+        // The type of a value of another kind is not useful, nor the one of a tuple whose length has changed
+        let received = received.filter(|ty| match (&*value, ty) {
+            (Plain::List(list), Tuple(types)) => types.len() == list.len(),
+            (Plain::Null | Plain::Unknown | Plain::Dynamic(..), _)
+            | (Plain::List(_), List(_) | Set(_))
+            | (Plain::Map(_), Map(_) | Object(_)) => true,
+            _ => false,
+        });
+        let inferred = match (value, received) {
+            // A nested value that has its own type was not received there
+            (Plain::Dynamic(own, value), _) => {
+                let shape = match self {
+                    Self::Dynamic(ty) => &ty.shape,
+                    _ => &Self::Untyped,
+                };
+                return shape.type_of(value, if *own == Any { received } else { Some(own) });
+            }
+            (Plain::Null | Plain::Unknown, Some(ty)) => return ty.clone(),
+            (Plain::List(list), _) => {
+                let types = list.iter_mut().enumerate().map(|(i, value)| {
+                    let received = received.and_then(|ty| ty.element(i));
+                    self.element(i).type_of(value, received)
                 });
-                for (name, value) in attributes {
-                    if !types.contains_key(&**name) {
-                        types.insert(name.to_string(), value.ty());
-                    }
+                let types: Vec<_> = types.collect();
+                if let Some(ty) = received.and_then(|ty| ty.with_elements(&types)) {
+                    return ty;
                 }
-                return AttributeType::Object(types);
+                Tuple(types)
             }
-            (Self::Tuple(types), Plain::List(list)) if list.len() == types.len() => {
-                let types = types.iter().zip(list);
-                return AttributeType::Tuple(
-                    types.map(|(ty, value)| ty.shape.type_of(value)).collect(),
-                );
+            (Plain::Map(map), _) => {
+                let attribute = |name: &str| received.and_then(|ty| ty.attribute(name));
+                let mut types = HashMap::new();
+                if let Self::Structure(structure) = self {
+                    // The missing attributes have been decoded as null
+                    map.retain(|name, value| {
+                        !matches!(value, Plain::Null)
+                            || received.is_none_or(
+                                |ty| matches!(ty, Object(types) if types.contains_key(&**name)),
+                            )
+                    });
+                    (structure.fields)(&mut |field| {
+                        if let Some(value) = map.get_mut(field.name) {
+                            let ty = field.value.shape.type_of(value, attribute(field.name));
+                            types.insert(field.name.to_string(), ty);
+                        }
+                    });
+                }
+                for (name, value) in map {
+                    types
+                        .entry(name.to_string())
+                        .or_insert_with(|| self.element(0).type_of(value, attribute(name)));
+                }
+                if let Some(ty) = received.and_then(|ty| ty.with_elements(types.values())) {
+                    return ty;
+                }
+                Object(types)
             }
-            _ => {}
-        }
-        if let Ok(ty) = self.plain_type(&mut Vec::new(), false) {
-            return ty;
-        }
-        match (self, value) {
-            // The elements can only be in a collection if they always have the same type
-            (Self::List(ty) | Self::Set(ty) | Self::Map(ty), Plain::List(list)) => {
-                AttributeType::Tuple(list.iter().map(|value| ty.shape.type_of(value)).collect())
-            }
-            (Self::List(ty) | Self::Set(ty) | Self::Map(ty), Plain::Map(map)) => {
-                let types = map
-                    .iter()
-                    .map(|(name, value)| (name.to_string(), ty.shape.type_of(value)));
-                AttributeType::Object(types.collect())
-            }
-            (Self::Structure(_), _) => AttributeType::Any,
-            (_, value) => value.ty(),
+            (Plain::Null | Plain::Unknown | Plain::Bytes(_), _) => Any,
+            (Plain::Bool(_), _) => Bool,
+            (Plain::Int(_) | Plain::Float(_), _) => Number,
+            (Plain::String(_), _) => String,
+        };
+        match received {
+            Some(Tuple(_) | Object(_)) => inferred,
+            _ => self.plain_type(&mut Vec::new(), false).unwrap_or(inferred),
         }
     }
 
-    /// Complete a value of type `ty` inside a dynamic one, as if Terraform knew the type of the attribute
+    /// Complete a value inside a dynamic one, as if Terraform knew the type of the attribute
     ///
-    /// The missing attributes are null, and the nested dynamic values are sent with their type.
-    pub(crate) fn complete(&self, value: &mut Plain, ty: &AttributeType) {
+    /// The missing attributes are null, and the nested dynamic values are marked, as their type is part of this one.
+    pub(crate) fn complete(&self, value: &mut Plain) {
         match (self, value) {
-            // The content is completed when the nested value is decoded
-            (Self::Dynamic(_), value) if *ty != AttributeType::Any => {
+            (_, Plain::Null | Plain::Unknown) => {}
+            (Self::Dynamic(ty), value) => {
+                ty.shape.complete(value);
                 let content = mem::replace(value, Plain::Null);
-                *value = Plain::Dynamic(ty.clone(), content.into());
+                *value = Plain::Dynamic(AttributeType::Any, content.into());
             }
             (Self::Structure(structure), Plain::Map(attributes)) => {
                 (structure.fields)(&mut |field| {
                     let value = attributes
                         .entry(Cow::Borrowed(field.name))
                         .or_insert(Plain::Null);
-                    field.value.shape.complete(value, ty.attribute(field.name));
+                    field.value.shape.complete(value);
                 });
             }
             (_, Plain::List(list)) => {
                 for (index, value) in list.iter_mut().enumerate() {
-                    self.element(index).complete(value, ty.element(index));
+                    self.element(index).complete(value);
                 }
             }
             (_, Plain::Map(map)) => {
-                for (name, value) in map {
-                    self.element(0).complete(value, ty.attribute(name));
+                for value in map.values_mut() {
+                    self.element(0).complete(value);
                 }
             }
             _ => {}
