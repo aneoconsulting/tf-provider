@@ -20,6 +20,8 @@
 //! The aliases [`ValueString`], [`ValueNumber`], [`ValueBool`], [`ValueList`], [`ValueSet`], and [`ValueMap`]
 //! cover the usual types of attributes, and [`ValueAny`] stores values whose type is not known in advance.
 
+mod de;
+
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},

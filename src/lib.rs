@@ -35,13 +35,12 @@
 
 mod attribute_path;
 mod data_source;
-mod de;
 mod diagnostics;
+mod encoding;
 mod ephemeral_resource;
 mod function;
 mod plugin;
 mod provider;
-mod raw;
 mod resource;
 mod server;
 mod tf6provider;
@@ -58,10 +57,10 @@ mod tfplugin6 {
 pub use attribute_path::{AttributePath, AttributePathStep};
 pub use data_source::{DataSource, DynamicDataSource};
 pub use diagnostics::{Diagnostic, Diagnostics};
+pub use encoding::raw::RawValue;
 pub use ephemeral_resource::{DynamicEphemeralResource, EphemeralResource};
 pub use function::{DynamicFunction, Function};
 pub use provider::{DynamicProvider, Provider};
-pub use raw::RawValue;
 pub use resource::{DynamicResource, MovedResource, Resource};
 pub use server::{serve, serve_dynamic};
 

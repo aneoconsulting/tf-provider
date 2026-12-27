@@ -17,7 +17,7 @@
 //! [`DataSource`] module
 
 use crate::diagnostics::Diagnostics;
-use crate::raw::RawValue;
+use crate::encoding::raw::RawValue;
 use crate::schema::Schema;
 use crate::utils::OptionFactor;
 
