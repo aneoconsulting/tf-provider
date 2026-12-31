@@ -27,6 +27,7 @@ use serde::{
 use crate::{
     __private::{ARGUMENTS, VARIADIC},
     Diagnostics,
+    attribute_path::AttributePathStep,
     encoding::raw::RawValue,
     schema::FunctionSchema,
 };
@@ -75,6 +76,9 @@ pub trait Function: Send + Sync {
     ///
     /// The protocol cannot carry warnings for functions:
     /// a warning in diagnostics makes the call fail, even if there is no error.
+    ///
+    /// The path of a diagnostic starts with the argument: either its index, or its name in the schema.
+    /// The input can thus be validated with [`ValueLike::validate`](crate::schema::ValueLike::validate).
     async fn call<'a>(
         &self,
         diags: &mut Diagnostics,
@@ -137,8 +141,11 @@ impl<T: Function> DynamicFunction for T {
                 None
             }
             Ok(params) => {
-                let value = <T as Function>::call(self, diags, params).await?;
-                RawValue::serialize(diags, &value)
+                let value = <T as Function>::call(self, diags, params).await;
+                locate_arguments(diags, || {
+                    <T as Function>::schema(self, &mut Diagnostics::default())
+                });
+                RawValue::serialize(diags, &value?)
             }
             Err(DecoderError::UnsupportedFormat) => {
                 diags.root_error("Provider Bug: Unsupported format", "This is a provider bug.\nThe input type is not a struct, a vec, or a tuple.\nTherefore, it can not be parsed as a list of arguments.");
@@ -159,6 +166,47 @@ impl<T: Function> DynamicFunction for T {
 impl<T: Function + 'static> From<T> for Box<dyn DynamicFunction> {
     fn from(value: T) -> Self {
         Box::new(value)
+    }
+}
+
+/// Replace the names of the arguments by their positions, as Terraform only knows the latter
+///
+/// The names come from the validation of the input.
+fn locate_arguments(diags: &mut Diagnostics, schema: impl FnOnce() -> Option<FunctionSchema>) {
+    use AttributePathStep::{Attribute, Index};
+
+    let all = diags.errors.iter_mut().chain(&mut diags.warnings);
+    let mut named = all
+        .map(|diag| &mut diag.attribute.steps)
+        .filter(|steps| matches!(steps[..], [Attribute(_), ..]))
+        .peekable();
+    if named.peek().is_none() {
+        return;
+    }
+    let Some(FunctionSchema {
+        parameters,
+        variadic,
+        ..
+    }) = schema()
+    else {
+        return;
+    };
+    for steps in named {
+        let Attribute(name) = &steps[0] else { continue };
+        let index = if let Some(index) = parameters.iter().position(|param| param.name == *name) {
+            index as i64
+        } else if variadic.as_ref().is_some_and(|param| param.name == *name) {
+            // Each element is an argument
+            let mut index = parameters.len() as i64;
+            if let Some(Index(element)) = steps.get(1) {
+                index += element;
+                steps.remove(1);
+            }
+            index
+        } else {
+            continue;
+        };
+        steps[0] = Index(index);
     }
 }
 
@@ -312,7 +360,11 @@ impl<'de> de::MapAccess<'de> for Named<'_, 'de> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::Schema;
+    use crate::{
+        AttributePath,
+        schema::{Schema, ValueLike, types::Number},
+        tfplugin6::FunctionError,
+    };
 
     fn decode<'a, T: Deserialize<'a>>(params: &'a [RawValue]) -> (Result<T, DecoderError>, usize) {
         let mut decoder = Decoder { params, index: 0 };
@@ -354,6 +406,71 @@ mod tests {
 
         assert_eq!(call(vec![arg(1)]), (Some(arg(1)), 0));
         assert_eq!(call(vec![arg(1), arg(2)]), (None, 1));
+    }
+
+    /// The names of the arguments are replaced by their positions
+    #[test]
+    fn validated_arguments() {
+        #[derive(Schema)]
+        struct Args {
+            first: i64,
+            #[tf(rename = "other")]
+            ports: Vec<Port>,
+            #[tf(variadic, validate = not_empty)]
+            rest: Vec<Port>,
+        }
+        #[derive(Serialize, Deserialize)]
+        struct Port(u16);
+        impl ValueLike for Port {
+            type Type = Number;
+            fn validate(&self, diags: &mut Diagnostics, path: AttributePath) {
+                if self.0 == 0 {
+                    diags.error_short("zero", path);
+                }
+            }
+        }
+        fn not_empty(rest: &[Port], diags: &mut Diagnostics, path: AttributePath) {
+            if rest.is_empty() {
+                diags.error_short("empty", path);
+            }
+        }
+
+        struct Validated;
+        #[async_trait]
+        impl Function for Validated {
+            type Input<'a> = Args;
+            type Output<'a> = i64;
+
+            fn schema(&self, _diags: &mut Diagnostics) -> Option<FunctionSchema> {
+                Some(FunctionSchema::of::<Args, i64>())
+            }
+            async fn call<'a>(&self, diags: &mut Diagnostics, args: Args) -> Option<i64> {
+                args.validate(diags, AttributePath::root());
+                Some(args.first)
+            }
+        }
+
+        let error = |params: &[&str]| {
+            let params = params.iter().map(|json| RawValue::Json((*json).into()));
+            let mut diags = Diagnostics::default();
+            let call = DynamicFunction::call(&Validated, &mut diags, params.collect());
+            futures::executor::block_on(call);
+            Option::<FunctionError>::from(diags).map(|error| (error.function_argument, error.text))
+        };
+        let expected = |index, text: &str| Some((index, text.to_string()));
+
+        assert_eq!(error(&["1", "[2]", "3"]), None);
+        assert_eq!(
+            error(&["1", "[2, 0]", "3"]),
+            expected(Some(1), "in `[1]`: zero")
+        );
+        assert_eq!(error(&["1", "[]", "3", "0"]), expected(Some(3), "zero"));
+        // Terraform still gives the name of the argument
+        assert_eq!(error(&["1", "[]"]), expected(Some(2), "empty"));
+        assert_eq!(
+            error(&["1", "[0]", "0"]),
+            expected(None, "Argument #2: in `[0]`: zero\nArgument #3: zero")
+        );
     }
 
     #[test]
