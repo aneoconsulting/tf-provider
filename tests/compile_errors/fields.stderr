@@ -46,7 +46,7 @@ error[E0277]: `NotValue` cannot be used in a schema
              (A, B, C, D, E, F, G, H)
            and $N others
    = note: required for `NotValue` to implement `AttributeLike`
-   = note: required for `AttributeOwned<NotValue, NotValue>` to implement `Deserialize<'__de>`
+   = note: required for `AttributeOwned<NotValue>` to implement `Deserialize<'__de>`
 note: required by a bound in `next_value`
   --> $CARGO/serde_core-$VERSION/src/de/mod.rs
    |
@@ -106,7 +106,7 @@ error[E0277]: `StructWithBlocks<WithBlocks>` cannot be used as an attribute
              tf_provider::schema::types::Number
            and $N others
    = note: required for `tf_provider::value::Value<WithBlocks>` to implement `AttributeLike`
-   = note: required for `AttributeOwned<tf_provider::value::Value<WithBlocks>, tf_provider::value::Value<WithBlocks>>` to implement `Deserialize<'__de>`
+   = note: required for `AttributeOwned<tf_provider::value::Value<WithBlocks>>` to implement `Deserialize<'__de>`
 note: required by a bound in `next_value`
   --> $CARGO/serde_core-$VERSION/src/de/mod.rs
    |
@@ -199,7 +199,7 @@ error[E0277]: `StructWithBlocks<WithBlocks>` cannot be used as an attribute
    = note: required for `(tf_provider::value::Value<i64>, tf_provider::value::Value<WithBlocks>)` to implement `ValueLike`
    = note: 1 redundant requirement hidden
    = note: required for `tf_provider::value::Value<(tf_provider::value::Value<i64>, tf_provider::value::Value<WithBlocks>)>` to implement `AttributeLike`
-   = note: required for `AttributeOwned<tf_provider::value::Value<(tf_provider::value::Value<i64>, tf_provider::value::Value<WithBlocks>)>, tf_provider::value::Value<(tf_provider::value::Value<i64>, tf_provider::value::Value<WithBlocks>)>>` to implement `Deserialize<'__de>`
+   = note: required for `AttributeOwned<tf_provider::value::Value<(tf_provider::value::Value<i64>, tf_provider::value::Value<WithBlocks>)>>` to implement `Deserialize<'__de>`
 note: required by a bound in `next_value`
   --> $CARGO/serde_core-$VERSION/src/de/mod.rs
    |
@@ -230,32 +230,6 @@ note: required by a bound in `FieldVisitor::<'_, S>::typed`
    |
    |     pub fn typed<T: AttributeLike>(self, info: AttributeInfo) -> Self {
    |                     ^^^^^^^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::typed`
-
-error[E0277]: the blocks of the structure would be lost
-  --> tests/compile_errors/fields.rs:41:12
-   |
-38 | #[derive(Schema)]
-   |          ------ in this derive macro expansion
-...
-41 |     field: Value<WithBlocks>,
-   |            ^^^^^ the trait `schema::sealed::NoBlocks` is not implemented for `StructWithBlocks<WithBlocks>`
-   |
-   = note: only `StructWithBlocks` supports the structures that have blocks
-   = help: the following other types implement trait `schema::sealed::NoBlocks`:
-             Struct<T>
-             tf_provider::schema::types::Object<T>
-   = note: required for `tf_provider::schema::types::Object<WithBlocks>` to implement `schema::sealed::AsAttribute`
-   = note: required for `tf_provider::schema::types::Object<WithBlocks>` to implement `AttributeLike`
-   = note: required for `AttributeOwned<tf_provider::schema::types::Object<WithBlocks>, tf_provider::value::Value<WithBlocks>>` to implement `Deserialize<'__de>`
-note: required by a bound in `next_value`
-  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
-   |
-   |     fn next_value<V>(&mut self) -> Result<V, Self::Error>
-   |        ---------- required by a bound in this associated function
-   |     where
-   |         V: Deserialize<'de>,
-   |            ^^^^^^^^^^^^^^^^ required by this bound in `MapAccess::next_value`
-   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `tf_provider::schema::types::Number` cannot be used as a block
   --> tests/compile_errors/fields.rs:47:12

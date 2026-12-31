@@ -16,15 +16,21 @@
 
 //! Used by the generated code
 
-use std::fmt;
+use std::{fmt, marker::PhantomData};
 
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{DeserializeSeed, Error, Visitor, value::UnitDeserializer},
 };
 
-use super::{ValueLike, sealed::is_optional_block};
-use crate::value::{Value, de::unknown, serde_as_vec};
+use super::{
+    ValueLike,
+    sealed::{Foreign, is_optional_block},
+};
+use crate::{
+    encoding::de::decode,
+    value::{MaybeUnknown, Value, de::unknown, serde_as_vec},
+};
 
 pub use super::{
     sealed::{AsBlock, default_constraint, has_dynamic},
@@ -61,6 +67,53 @@ impl Visitor<'_> for FieldNames {
     }
 }
 
+/// Type of a field that is not [`ValueLike`], because it comes from another crate
+///
+/// It accepts neither null nor unknown, unless it is wrapped: `Wrapper::<T>::seed` is a function of the structure
+/// for the wrappers, and the one of [`NoWrapper`] for the other types.
+///
+/// An attribute that can be null is given to the type even if it is null: it might have its own representation.
+pub struct Wrapper<T>(PhantomData<T>);
+
+/// See [`Wrapper`]
+pub trait NoWrapper<T> {
+    /// Decoding of a field whose Terraform type is `A`
+    fn seed<A: ?Sized, const NULLABLE: bool>() -> ForeignSeed<Foreign<A, NULLABLE, false>, T> {
+        ForeignSeed(PhantomData)
+    }
+}
+
+impl<T> NoWrapper<T> for Wrapper<T> {}
+
+macro_rules! wrappers {
+    ($($wrapper:ident: $nullable:expr, $unknown:literal;)*) => {
+        $(impl<T> Wrapper<$wrapper<T>> {
+            /// Decoding of a field whose Terraform type is `A`
+            pub fn seed<A: ?Sized, const NULLABLE: bool>()
+            -> ForeignSeed<Foreign<A, $nullable, $unknown>, $wrapper<T>> {
+                ForeignSeed(PhantomData)
+            }
+        })*
+    };
+}
+
+wrappers! {
+    Value: true, true;
+    MaybeUnknown: NULLABLE, true;
+    Option: true, false;
+}
+
+/// Decoding of a value of type `V` from the type `Y`
+pub struct ForeignSeed<Y, V>(PhantomData<(Y, V)>);
+
+impl<'de, Y: ValueLike, V: Deserialize<'de>> DeserializeSeed<'de> for ForeignSeed<Y, V> {
+    type Value = V;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<V, D::Error> {
+        decode::<Y, _, _>(PhantomData, deserializer)
+    }
+}
+
 /// Encoding of a nested block
 pub struct BlockRef<'a, T>(pub &'a T);
 
@@ -83,13 +136,13 @@ pub struct BlockOwned<T>(pub T);
 impl<'de, T: ValueLike<Type: AsBlock> + Deserialize<'de>> Deserialize<'de> for BlockOwned<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         if const { !is_optional_block::<T>() } {
-            return T::deserialize(deserializer).map(Self);
+            return decode::<T, _, _>(PhantomData, deserializer).map(Self);
         }
         let human_readable = deserializer.is_human_readable();
         match serde_as_vec::deserialize(deserializer)? {
             Value::Value(block) => Ok(block),
             Value::Null => T::deserialize(UnitDeserializer::new()),
-            Value::Unknown => unknown(human_readable),
+            Value::Unknown => decode::<T, _, _>(PhantomData, unknown(human_readable)),
         }
         .map(Self)
     }

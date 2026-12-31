@@ -195,7 +195,6 @@ fn same_as_serde() {
             json!({"number": 1, "type": null, "ignored": [1, {"a": 2}]}),
         ),
         ("/by_name/http/number", json!(70000)),
-        ("/single", json!(null)),
         ("/maybe", json!([])),
         ("/many/1", json!({"type": "a"})),
         ("/ip", json!("localhost")),
@@ -453,6 +452,126 @@ fn required() {
     assert_eq!(raw.deserialize::<State>(&mut diags), None);
     assert!(diags.errors[0].summary.starts_with("the value is required"));
     assert_eq!(diags.errors[0].attribute, AttributePath::new("value"));
+}
+
+const REQUIRED: &str = "the value is required";
+const UNKNOWN: &str = "the value is not known yet";
+
+/// Decode the attribute `f` when it is null, and when it is unknown, `prefix` being the start of its encoding
+fn null_and_unknown<T: DeserializeOwned>(prefix: &[u8]) -> [Option<String>; 2] {
+    [&[0xc0][..], &[0xd4, 0, 0]].map(|value| {
+        let mut diags = Diagnostics::default();
+        let raw = RawValue::MessagePack([&[0x81, 0xa1, b'f'][..], prefix, value].concat());
+        let decoded = raw.deserialize::<T>(&mut diags);
+        let error = diags.errors.into_iter().next();
+        assert_eq!(decoded.is_none(), error.is_some());
+        error.map(|error| match &error.attribute.to_string()[..] {
+            "f" => error.summary.into(),
+            path => format!("{path}: {}", error.summary),
+        })
+    })
+}
+
+macro_rules! check_null_and_unknown {
+    ($($(#[$attr:meta])* $ty:ty $(, [$($prefix:expr),*])? => $null:expr, $unknown:expr;)*) => {
+        $({
+            #[derive(Schema)]
+            struct State {
+                $(#[$attr])*
+                f: $ty,
+            }
+            let expected = [$null, $unknown].map(|error: &str| (!error.is_empty()).then(|| error.to_string()));
+            assert_eq!(null_and_unknown::<State>(&[$($($prefix),*)?]), expected, stringify!($(#[$attr])* $ty));
+        })*
+    };
+}
+
+#[test]
+fn unexpected_null_and_unknown() {
+    #[derive(Schema)]
+    struct Newtype(u16);
+    #[derive(Schema)]
+    struct Leaf {
+        a: String,
+    }
+
+    check_null_and_unknown! {
+        i32 => REQUIRED, UNKNOWN;
+        f64 => REQUIRED, UNKNOWN;
+        bool => REQUIRED, UNKNOWN;
+        String => REQUIRED, UNKNOWN;
+        IpAddr => REQUIRED, UNKNOWN;
+        Vec<String> => REQUIRED, UNKNOWN;
+        Newtype => REQUIRED, UNKNOWN;
+        Leaf => REQUIRED, UNKNOWN;
+        Box<Leaf> => REQUIRED, UNKNOWN;
+        Dynamic<Vec<bool>> => REQUIRED, UNKNOWN;
+        Option<i32> => "", UNKNOWN;
+        Option<Leaf> => "", UNKNOWN;
+        MaybeUnknown<Newtype> => REQUIRED, "";
+        Value<Newtype> => "", "";
+        Dynamic<Value<Leaf>> => "", "";
+        ValueAny => "", "";
+        // Inside a value
+        Vec<String>, [0x91] => "f[0]: the value is required", "f[0]: the value is not known yet";
+        Value<Vec<i32>>, [0x91] => "f[0]: the value is required", "f[0]: the value is not known yet";
+        Value<Vec<Value<i32>>>, [0x91] => "", "";
+        (bool, i32), [0x92, 0xc3] => "f[1]: the value is required", "f[1]: the value is not known yet";
+        BTreeMap<String, bool>, [0x81, 0xa1, b'k'] => "f.k: the value is required", "f.k: the value is not known yet";
+        Value<Leaf>, [0x81, 0xa1, b'a'] => "f.a: the value is required", "f.a: the value is not known yet";
+        // Blocks
+        #[tf(block)] Leaf => REQUIRED, UNKNOWN;
+        #[tf(block)] Vec<Leaf> => REQUIRED, UNKNOWN;
+        #[tf(block)] Option<Leaf> => "", UNKNOWN;
+        #[tf(block)] Value<Leaf> => "", "";
+        #[tf(block)] Value<Vec<Leaf>>, [0x91, 0x81, 0xa1, b'a'] => "f[0].a: the value is required", "f[0].a: the value is not known yet";
+    }
+}
+
+/// Types that are not `ValueLike`
+#[test]
+fn foreign_types() {
+    use types::{List, Map};
+
+    /// The type tells nothing about the elements
+    #[derive(Serialize, Deserialize)]
+    struct Numbers<T>(Vec<T>);
+    impl<T> ValueLike for Numbers<T> {
+        type Type = List<types::Number>;
+    }
+
+    /// The names are also the ones of the types used by the generated code
+    #[derive(Serialize, Deserialize)]
+    struct Wrapper(String);
+    #[derive(Serialize, Deserialize)]
+    struct ForeignSeed {}
+    type Alias = Value<Wrapper>;
+
+    check_null_and_unknown! {
+        #[tf(required, type = String)] Wrapper => REQUIRED, UNKNOWN;
+        #[tf(required, type = Map<String>)] ForeignSeed => REQUIRED, UNKNOWN;
+        #[tf(required, type = String)] MaybeUnknown<Wrapper> => REQUIRED, "";
+        #[tf(required, type = String)] Value<Wrapper> => "", "";
+        #[tf(optional, type = String)] Value<Wrapper> => "", "";
+        #[tf(computed, type = String)] Alias => "", "";
+        #[tf(optional, type = String)] Option<Wrapper> => "", UNKNOWN;
+        Numbers<Value<u16>>, [0x91] => "", "";
+        Numbers<u16>, [0x91] => "f[0]: invalid type: unit value, expected u16", "f[0]: invalid type: newtype struct, expected u16";
+        #[tf(optional, type = Vec<String>)] Value<Vec<Value<Wrapper>>>, [0x91] => "", "";
+        // The type has its own representation of null, or not
+        #[tf(optional, type = Map<String>)] serde_json::Value => "", UNKNOWN;
+        #[tf(required, type = Map<String>)] serde_json::Value => REQUIRED, UNKNOWN;
+        #[tf(optional, type = String)] Wrapper => "invalid type: unit value, expected a string", UNKNOWN;
+        #[tf(optional, type = List<String>)] Value<Vec<Value<Wrapper>>>, [0x91] => "", "";
+    }
+
+    #[derive(Schema)]
+    struct Generic<T: Serialize + DeserializeOwned> {
+        #[tf(optional, type = String)]
+        f: Value<T>,
+    }
+    let null_or_unknown = null_and_unknown::<Generic<Wrapper>>(&[]);
+    assert_eq!(null_or_unknown, [None, None]);
 }
 
 /// The pointers have the type of their content, even if it is not sized

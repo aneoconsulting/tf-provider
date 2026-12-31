@@ -169,27 +169,6 @@ impl Shape {
         }
     }
 
-    /// There is a number inside, except in the structures: their fields are decoded with their own type
-    pub(crate) const fn has_number(&self) -> bool {
-        match self {
-            Self::Number => true,
-            Self::List(ty) | Self::Set(ty) | Self::Map(ty) => ty.shape.has_number(),
-            Self::Tuple(types) => {
-                let mut index = 0;
-                while index < types.len() {
-                    if types[index].shape.has_number() {
-                        return true;
-                    }
-                    index += 1;
-                }
-                false
-            }
-            Self::String | Self::Bool | Self::Untyped | Self::Dynamic(_) | Self::Structure(_) => {
-                false
-            }
-        }
-    }
-
     /// Schema of a structure
     pub(super) fn block(&self, description: Description, parents: &mut Parents) -> Block {
         let Self::Structure(structure) = self else {

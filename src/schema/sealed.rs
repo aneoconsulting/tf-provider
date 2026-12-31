@@ -16,6 +16,8 @@
 
 //! Rules of each Terraform type, that are not part of the public interface
 
+use std::marker::PhantomData;
+
 use serde::{Deserializer, de::DeserializeSeed};
 
 use super::{
@@ -40,6 +42,8 @@ pub trait Type {
     const SHAPE: Shape;
 
     /// Decode an element of a value of this type
+    ///
+    /// Its Rust type is not known, so it can be null or unknown.
     fn decode_element<'de, V: DeserializeSeed<'de>, D: Deserializer<'de>>(
         _index: usize,
         seed: V,
@@ -125,8 +129,21 @@ impl<T: ValueLike> Type for Dynamic<T> {
     const SHAPE: Shape = Shape::Dynamic(&Of::<T>::ELEMENT);
 }
 
+/// Terraform type `A`, for a Rust type of another crate
+pub struct Foreign<A: ?Sized, const NULLABLE: bool, const UNKNOWN: bool>(PhantomData<A>);
+
+impl<A: ValueLike + ?Sized, const NULLABLE: bool, const UNKNOWN: bool> ValueLike
+    for Foreign<A, NULLABLE, UNKNOWN>
+{
+    type Type = A::Type;
+    const NULLABLE: bool = NULLABLE;
+    const UNKNOWN: bool = UNKNOWN;
+}
+
 impl ValueLike for Untyped {
     type Type = Self;
+    const NULLABLE: bool = true;
+    const UNKNOWN: bool = true;
 }
 impl Type for Untyped {
     const SHAPE: Shape = Shape::Untyped;
@@ -154,7 +171,7 @@ macro_rules! collection_type {
                 seed: V,
                 d: D,
             ) -> Result<V::Value, D::Error> {
-                decode::<T::Type, _, _>(seed, d)
+                decode::<Foreign<T, true, true>, _, _>(seed, d)
             }
         }
         impl<T: AttributeLike> AsAttribute for $type<T> {}
@@ -179,7 +196,7 @@ macro_rules! tuple_type {
                 d: De,
             ) -> Result<Seed::Value, De::Error> {
                 match index {
-                    $($index => decode::<$name::Type, _, _>(seed, d),)*
+                    $($index => decode::<Foreign<$name, true, true>, _, _>(seed, d),)*
                     _ => seed.deserialize(d),
                 }
             }

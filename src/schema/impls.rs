@@ -26,7 +26,7 @@ use std::{
     sync::Arc,
 };
 
-use serde::Serialize;
+use serde::{Deserializer, Serialize, de::DeserializeSeed};
 
 use super::{
     AttributeLike, Description, ValueLike,
@@ -35,6 +35,7 @@ use super::{
 };
 use crate::{
     AttributePath, Diagnostics,
+    encoding::de::decode,
     utils::tuple_sizes,
     value::{Dynamic, MaybeUnknown, StructEmpty, Value, ValueAny},
 };
@@ -75,6 +76,7 @@ impl StructType for StructEmpty {
 impl ValueLike for ValueAny {
     type Type = Untyped;
     const NULLABLE: bool = true;
+    const UNKNOWN: bool = true;
 
     fn residual(&self) -> Option<Value<Infallible>> {
         match self {
@@ -90,9 +92,18 @@ macro_rules! schema_pointer {
         $(impl<T: ValueLike + $($generics)*> ValueLike for $ty {
             type Type = $type;
             const NULLABLE: bool = T::NULLABLE;
+            const UNKNOWN: bool = T::UNKNOWN;
 
             fn description() -> Description {
                 T::description()
+            }
+
+            fn decode_element<'de, V: DeserializeSeed<'de>, D: Deserializer<'de>>(
+                index: usize,
+                seed: V,
+                deserializer: D,
+            ) -> Result<V::Value, D::Error> {
+                T::decode_element(index, seed, deserializer)
             }
 
             fn residual(&self) -> Option<Value<Infallible>> {
@@ -114,13 +125,22 @@ schema_pointer! {
 }
 
 macro_rules! schema_wrapper {
-    ($($ty:ident: $nullable:expr, $value:path, { $($none:path => $residual:expr),* };)*) => {
+    ($($ty:ident: $nullable:expr, $unknown:expr, $value:path, { $($none:path => $residual:expr),* };)*) => {
         $(impl<T: ValueLike> ValueLike for $ty<T> {
             type Type = T::Type;
             const NULLABLE: bool = $nullable;
+            const UNKNOWN: bool = $unknown;
 
             fn description() -> Description {
                 T::description()
+            }
+
+            fn decode_element<'de, V: DeserializeSeed<'de>, D: Deserializer<'de>>(
+                index: usize,
+                seed: V,
+                deserializer: D,
+            ) -> Result<V::Value, D::Error> {
+                T::decode_element(index, seed, deserializer)
             }
 
             fn residual(&self) -> Option<Value<Infallible>> {
@@ -140,9 +160,9 @@ macro_rules! schema_wrapper {
 }
 
 schema_wrapper! {
-    Value: true, Value::Value, { Value::Null => Value::Null, Value::Unknown => Value::Unknown };
-    MaybeUnknown: false, MaybeUnknown::Value, { MaybeUnknown::Unknown => Value::Unknown };
-    Option: true, Some, { None => Value::Null };
+    Value: true, true, Value::Value, { Value::Null => Value::Null, Value::Unknown => Value::Unknown };
+    MaybeUnknown: false, true, MaybeUnknown::Value, { MaybeUnknown::Unknown => Value::Unknown };
+    Option: true, false, Some, { None => Value::Null };
 }
 
 macro_rules! schema_collection {
@@ -152,6 +172,14 @@ macro_rules! schema_collection {
 
             fn description() -> Description {
                 T::description()
+            }
+
+            fn decode_element<'de, V: DeserializeSeed<'de>, D: Deserializer<'de>>(
+                _: usize,
+                seed: V,
+                deserializer: D,
+            ) -> Result<V::Value, D::Error> {
+                decode::<T, _, _>(seed, deserializer)
             }
 
             fn validate(&self, diags: &mut Diagnostics, path: AttributePath) {
@@ -205,6 +233,17 @@ macro_rules! schema_tuple {
     ($($name:ident $index:tt)*) => {
         impl<$($name: AttributeLike),*> ValueLike for ($($name,)*) {
             type Type = Self;
+
+            fn decode_element<'de, Seed: DeserializeSeed<'de>, De: Deserializer<'de>>(
+                index: usize,
+                seed: Seed,
+                deserializer: De,
+            ) -> Result<Seed::Value, De::Error> {
+                match index {
+                    $($index => decode::<$name, _, _>(seed, deserializer),)*
+                    _ => seed.deserialize(deserializer),
+                }
+            }
 
             fn validate(&self, diags: &mut Diagnostics, path: AttributePath) {
                 $(self.$index.validate(diags, path.clone().index($index));)*

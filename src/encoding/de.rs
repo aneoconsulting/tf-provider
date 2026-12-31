@@ -19,42 +19,36 @@
 //! `0.1` is sent as a string, because no float is equal to it. The whole value is decoded through [`Typed`],
 //! that converts the strings if the Rust type requests a number.
 //! The Terraform type of the attributes is only needed for the Rust types that accept anything.
+//!
+//! The null and unknown values are refused according to the schema, before the Rust type sees them.
 
 use std::{fmt, marker::PhantomData};
 
 use serde::{
     Deserialize, Deserializer,
-    de::{DeserializeSeed, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor},
+    de::{DeserializeSeed, EnumAccess, Error, MapAccess, SeqAccess, VariantAccess, Visitor},
 };
 
 use crate::schema::{
-    AttributeLike,
+    AttributeLike, ValueLike,
     sealed::{Type, Untyped},
     shape::Shape,
-    types::Number,
 };
 
-/// Decoding of a value from the type `A`
-pub struct AttributeOwned<A: ?Sized, V>(pub V, pub PhantomData<A>);
+/// Decoding of an attribute from its type
+pub struct AttributeOwned<T>(pub T);
 
-impl<'de, A: AttributeLike + ?Sized, V: Deserialize<'de>> Deserialize<'de>
-    for AttributeOwned<A, V>
-{
+impl<'de, T: AttributeLike + Deserialize<'de>> Deserialize<'de> for AttributeOwned<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        decode::<A::Type, _, _>(PhantomData, deserializer).map(|value| Self(value, PhantomData))
+        decode::<T, _, _>(PhantomData, deserializer).map(Self)
     }
 }
 
 /// Decode a value of type `Y`
-///
-/// The deserializer is not wrapped more than needed: its type would be infinite for the recursive structures.
-pub(crate) fn decode<'de, Y: Type, V: DeserializeSeed<'de>, D: Deserializer<'de>>(
+pub(crate) fn decode<'de, Y: ValueLike + ?Sized, V: DeserializeSeed<'de>, D: Deserializer<'de>>(
     seed: V,
     deserializer: D,
 ) -> Result<V::Value, D::Error> {
-    if const { !Y::SHAPE.has_number() } {
-        return seed.deserialize(deserializer);
-    }
     seed.deserialize(Typed::<Y, D>::new(deserializer))
 }
 
@@ -69,31 +63,36 @@ impl<'de, V: Visitor<'de>> DeserializeSeed<'de> for Variant<V> {
     }
 }
 
-/// Deserializer, visitor, or content of a collection for a value of type `Y`, or seed of one of its elements
-pub(crate) struct Typed<Y, I> {
+/// Deserializer or visitor for a value of type `Y`
+///
+/// It wraps each value several times, so all that is known at compile time is in its type.
+/// `REQUESTED` is what the Rust type has requested, for a visitor.
+pub(crate) struct Typed<Y: ?Sized, I, const REQUESTED: u8 = ANY> {
     inner: I,
-    index: usize,
-    /// The visitor requested a float: the large ones are seen as integers otherwise
-    float: bool,
     ty: PhantomData<Y>,
 }
 
-impl<Y: Type, I> Typed<Y, I> {
+const ANY: u8 = 0;
+const NUMBER: u8 = 1;
+/// The large floats are seen as integers otherwise
+const FLOAT: u8 = 2;
+const TEXT: u8 = 3;
+/// The content is the value itself, and not an unknown value
+const NEWTYPE: u8 = 4;
+
+impl<Y: ValueLike + ?Sized, I, const REQUESTED: u8> Typed<Y, I, REQUESTED> {
     pub(crate) fn new(inner: I) -> Self {
         Self {
             inner,
-            index: 0,
-            float: false,
             ty: PhantomData,
         }
     }
 
-    fn element<V>(&mut self, seed: V) -> Typed<Y, V> {
-        let index = self.index;
-        self.index += 1;
-        Typed {
-            index,
-            ..Typed::new(seed)
+    fn check_null<E: Error>() -> Result<(), E> {
+        if Y::NULLABLE {
+            Ok(())
+        } else {
+            Err(E::custom("the value is required"))
         }
     }
 }
@@ -105,26 +104,15 @@ impl<D> Typed<Untyped, D> {
     }
 }
 
-/// Message Pack would refuse a string if a number was requested
-macro_rules! deserialize_numbers {
-    ($float:literal: $($method:ident)*) => {
-        $(fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
-            self.inner.deserialize_any(Typed::<Number, V> {
-                float: $float,
-                ..Typed::new(visitor)
-            })
-        })*
-    };
-}
 macro_rules! deserialize {
-    ($($method:ident($($arg:ident: $ty:ty),*);)*) => {
+    ($($method:ident($($arg:ident: $ty:ty),*) => $inner:ident, $requested:ident;)*) => {
         $(fn $method<V: Visitor<'de>>(self, $($arg: $ty,)* visitor: V) -> Result<V::Value, D::Error> {
-            self.inner.$method($($arg,)* Typed::<Y, V>::new(visitor))
+            self.inner.$inner($($arg,)* Typed::<Y, V, $requested>::new(visitor))
         })*
     };
 }
 
-impl<'de, Y: Type, D: Deserializer<'de>> Deserializer<'de> for Typed<Y, D> {
+impl<'de, Y: ValueLike + ?Sized, D: Deserializer<'de>> Deserializer<'de> for Typed<Y, D> {
     type Error = D::Error;
 
     fn is_human_readable(&self) -> bool {
@@ -132,53 +120,52 @@ impl<'de, Y: Type, D: Deserializer<'de>> Deserializer<'de> for Typed<Y, D> {
     }
 
     deserialize! {
-        deserialize_any();
-        deserialize_bool();
-        deserialize_char();
-        deserialize_bytes();
-        deserialize_byte_buf();
-        deserialize_option();
-        deserialize_unit();
-        deserialize_unit_struct(name: &'static str);
-        deserialize_newtype_struct(name: &'static str);
-        deserialize_seq();
-        deserialize_tuple(len: usize);
-        deserialize_tuple_struct(name: &'static str, len: usize);
-        deserialize_map();
-        deserialize_struct(name: &'static str, fields: &'static [&'static str]);
-        deserialize_enum(name: &'static str, variants: &'static [&'static str]);
-        deserialize_identifier();
-        deserialize_ignored_any();
-    }
-
-    deserialize_numbers! {
-        false: deserialize_i8 deserialize_i16 deserialize_i32 deserialize_i64 deserialize_i128
-        deserialize_u8 deserialize_u16 deserialize_u32 deserialize_u64 deserialize_u128
-    }
-    deserialize_numbers! {
-        true: deserialize_f32 deserialize_f64
-    }
-
-    // The text itself is requested
-    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
-        self.inner.deserialize_str(visitor)
-    }
-    fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
-        self.inner.deserialize_string(visitor)
+        deserialize_any() => deserialize_any, ANY;
+        // Message Pack would refuse the other values without calling the visitor
+        deserialize_bool() => deserialize_any, ANY;
+        deserialize_i8() => deserialize_any, NUMBER;
+        deserialize_i16() => deserialize_any, NUMBER;
+        deserialize_i32() => deserialize_any, NUMBER;
+        deserialize_i64() => deserialize_any, NUMBER;
+        deserialize_i128() => deserialize_any, NUMBER;
+        deserialize_u8() => deserialize_any, NUMBER;
+        deserialize_u16() => deserialize_any, NUMBER;
+        deserialize_u32() => deserialize_any, NUMBER;
+        deserialize_u64() => deserialize_any, NUMBER;
+        deserialize_u128() => deserialize_any, NUMBER;
+        deserialize_f32() => deserialize_any, FLOAT;
+        deserialize_f64() => deserialize_any, FLOAT;
+        deserialize_str() => deserialize_str, TEXT;
+        deserialize_string() => deserialize_string, TEXT;
+        deserialize_char() => deserialize_char, ANY;
+        deserialize_bytes() => deserialize_bytes, ANY;
+        deserialize_byte_buf() => deserialize_byte_buf, ANY;
+        deserialize_option() => deserialize_option, ANY;
+        deserialize_unit() => deserialize_unit, ANY;
+        deserialize_unit_struct(name: &'static str) => deserialize_unit_struct, ANY;
+        deserialize_newtype_struct(name: &'static str) => deserialize_newtype_struct, NEWTYPE;
+        deserialize_seq() => deserialize_seq, ANY;
+        deserialize_tuple(len: usize) => deserialize_tuple, ANY;
+        deserialize_tuple_struct(name: &'static str, len: usize) => deserialize_tuple_struct, ANY;
+        deserialize_map() => deserialize_map, ANY;
+        deserialize_struct(name: &'static str, fields: &'static [&'static str]) => deserialize_struct, ANY;
+        deserialize_enum(name: &'static str, variants: &'static [&'static str]) => deserialize_enum, ANY;
+        deserialize_identifier() => deserialize_identifier, ANY;
+        deserialize_ignored_any() => deserialize_ignored_any, ANY;
     }
 }
 
 macro_rules! visit {
     ($($method:ident($ty:ty);)*) => {
-        $(fn $method<E: serde::de::Error>(self, value: $ty) -> Result<V::Value, E> {
+        $(fn $method<E: Error>(self, value: $ty) -> Result<V::Value, E> {
             self.inner.$method(value)
         })*
     };
 }
 macro_rules! visit_wide {
     ($($method:ident($ty:ty);)*) => {
-        $(fn $method<E: serde::de::Error>(self, value: $ty) -> Result<V::Value, E> {
-            if self.float
+        $(fn $method<E: Error>(self, value: $ty) -> Result<V::Value, E> {
+            if REQUESTED == FLOAT
                 && let Some(value) = exact_float(&value.to_string())
             {
                 return self.inner.visit_f64(value);
@@ -189,8 +176,13 @@ macro_rules! visit_wide {
 }
 macro_rules! visit_text {
     ($($method:ident($ty:ty);)*) => {
-        $(fn $method<E: serde::de::Error>(self, value: $ty) -> Result<V::Value, E> {
-            if !matches!(Y::SHAPE, Shape::Number) {
+        $(fn $method<E: Error>(self, value: $ty) -> Result<V::Value, E> {
+            let is_number = match REQUESTED {
+                NUMBER | FLOAT => true,
+                TEXT => false,
+                _ => matches!(Y::Type::SHAPE, Shape::Number),
+            };
+            if !is_number {
                 return self.inner.$method(value);
             }
             if let Ok(value) = value.parse() {
@@ -209,7 +201,7 @@ macro_rules! visit_text {
                 return self.inner.visit_f64(value);
             }
             // Custom types can support more numbers
-            let inexact = (self.float && value.parse::<f64>().is_ok()).then(|| inexact(&value));
+            let inexact = (REQUESTED == FLOAT && value.parse::<f64>().is_ok()).then(|| inexact(&value));
             self.inner
                 .$method(value)
                 .map_err(|err| inexact.map_or(err, E::custom))
@@ -217,7 +209,9 @@ macro_rules! visit_text {
     };
 }
 
-impl<'de, Y: Type, V: Visitor<'de>> Visitor<'de> for Typed<Y, V> {
+impl<'de, Y: ValueLike + ?Sized, V: Visitor<'de>, const REQUESTED: u8> Visitor<'de>
+    for Typed<Y, V, REQUESTED>
+{
     type Value = V::Value;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -251,30 +245,62 @@ impl<'de, Y: Type, V: Visitor<'de>> Visitor<'de> for Typed<Y, V> {
         visit_string(String);
     }
 
-    fn visit_none<E: serde::de::Error>(self) -> Result<V::Value, E> {
+    fn visit_none<E: Error>(self) -> Result<V::Value, E> {
+        Self::check_null()?;
         self.inner.visit_none()
     }
-    fn visit_unit<E: serde::de::Error>(self) -> Result<V::Value, E> {
+    fn visit_unit<E: Error>(self) -> Result<V::Value, E> {
+        Self::check_null()?;
         self.inner.visit_unit()
     }
-    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<V::Value, D::Error> {
-        self.inner.visit_some(Typed::<Y, D>::new(deserializer))
+    fn visit_some<D: Deserializer<'de>>(self, content: D) -> Result<V::Value, D::Error> {
+        self.inner.visit_some(Typed::<Y, D>::new(content))
     }
+    /// The unknown values are also seen as newtypes
     fn visit_newtype_struct<D: Deserializer<'de>>(self, content: D) -> Result<V::Value, D::Error> {
+        if !Y::UNKNOWN && REQUESTED != NEWTYPE {
+            return Err(D::Error::custom("the value is not known yet"));
+        }
         self.inner.visit_newtype_struct(Typed::<Y, D>::new(content))
     }
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<V::Value, A::Error> {
-        self.inner.visit_seq(Typed::<Y, A>::new(seq))
+        self.inner.visit_seq(Elements::<Y, A>::new(seq))
     }
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<V::Value, A::Error> {
-        self.inner.visit_map(Typed::<Y, A>::new(map))
+        self.inner.visit_map(Elements::<Y, A>::new(map))
     }
     fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<V::Value, A::Error> {
-        self.inner.visit_enum(Typed::<Y, A>::new(data))
+        self.inner.visit_enum(Elements::<Y, A>::new(data))
     }
 }
 
-impl<'de, Y: Type, S: DeserializeSeed<'de>> DeserializeSeed<'de> for Typed<Y, S> {
+/// Content of a collection of type `Y`, or seed of one of its elements
+struct Elements<Y: ?Sized, I> {
+    inner: I,
+    index: usize,
+    ty: PhantomData<Y>,
+}
+
+impl<Y: ?Sized, I> Elements<Y, I> {
+    fn new(inner: I) -> Self {
+        Self {
+            inner,
+            index: 0,
+            ty: PhantomData,
+        }
+    }
+
+    fn element<V>(&mut self, seed: V) -> Elements<Y, V> {
+        let index = self.index;
+        self.index += 1;
+        Elements {
+            index,
+            ..Elements::new(seed)
+        }
+    }
+}
+
+impl<'de, Y: ValueLike + ?Sized, S: DeserializeSeed<'de>> DeserializeSeed<'de> for Elements<Y, S> {
     type Value = S::Value;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<S::Value, D::Error> {
@@ -282,7 +308,7 @@ impl<'de, Y: Type, S: DeserializeSeed<'de>> DeserializeSeed<'de> for Typed<Y, S>
     }
 }
 
-impl<'de, Y: Type, A: SeqAccess<'de>> SeqAccess<'de> for Typed<Y, A> {
+impl<'de, Y: ValueLike + ?Sized, A: SeqAccess<'de>> SeqAccess<'de> for Elements<Y, A> {
     type Error = A::Error;
 
     fn next_element_seed<T: DeserializeSeed<'de>>(
@@ -297,7 +323,7 @@ impl<'de, Y: Type, A: SeqAccess<'de>> SeqAccess<'de> for Typed<Y, A> {
     }
 }
 
-impl<'de, Y: Type, A: MapAccess<'de>> MapAccess<'de> for Typed<Y, A> {
+impl<'de, Y: ValueLike + ?Sized, A: MapAccess<'de>> MapAccess<'de> for Elements<Y, A> {
     type Error = A::Error;
 
     fn next_key_seed<K: DeserializeSeed<'de>>(
@@ -305,7 +331,7 @@ impl<'de, Y: Type, A: MapAccess<'de>> MapAccess<'de> for Typed<Y, A> {
         seed: K,
     ) -> Result<Option<K::Value>, A::Error> {
         // The keys are always strings for Terraform
-        self.inner.next_key_seed(Typed::untyped(seed))
+        self.inner.next_key_seed(Elements::<Untyped, _>::new(seed))
     }
     fn next_value_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<T::Value, A::Error> {
         let seed = self.element(seed);
@@ -316,20 +342,20 @@ impl<'de, Y: Type, A: MapAccess<'de>> MapAccess<'de> for Typed<Y, A> {
     }
 }
 
-impl<'de, Y: Type, A: EnumAccess<'de>> EnumAccess<'de> for Typed<Y, A> {
+impl<'de, Y: ValueLike + ?Sized, A: EnumAccess<'de>> EnumAccess<'de> for Elements<Y, A> {
     type Error = A::Error;
-    type Variant = Typed<Y, A::Variant>;
+    type Variant = Elements<Y, A::Variant>;
 
     fn variant_seed<T: DeserializeSeed<'de>>(
         self,
         seed: T,
     ) -> Result<(T::Value, Self::Variant), A::Error> {
         let (name, content) = self.inner.variant_seed(seed)?;
-        Ok((name, Typed::new(content)))
+        Ok((name, Elements::new(content)))
     }
 }
 
-impl<'de, Y: Type, A: VariantAccess<'de>> VariantAccess<'de> for Typed<Y, A> {
+impl<'de, Y: ValueLike + ?Sized, A: VariantAccess<'de>> VariantAccess<'de> for Elements<Y, A> {
     type Error = A::Error;
 
     fn unit_variant(self) -> Result<(), A::Error> {

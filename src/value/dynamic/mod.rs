@@ -209,8 +209,8 @@ impl<'de, T: Deserialize<'de> + AttributeLike> Dynamic<T> {
             value => (None, value),
         };
         // The errors can only be reported on the whole attribute
-        let AttributeOwned::<T, T>(value, _) = raw::decode(PhantomData, Typed::untyped(value))
-            .map_err(|(path, message)| {
+        let AttributeOwned::<T>(value) =
+            raw::decode(PhantomData, Typed::untyped(value)).map_err(|(path, message)| {
                 if path.steps.is_empty() {
                     E::custom(message)
                 } else {
@@ -239,7 +239,7 @@ impl<'de, T: Deserialize<'de> + AttributeLike> Visitor<'de> for DynamicVisitor<T
     /// The outer value has the type, and it has already been checked
     fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
         let (_, content) = data.variant::<String>()?;
-        let AttributeOwned::<T, T>(value, _) = content.newtype_variant()?;
+        let AttributeOwned::<T>(value) = content.newtype_variant()?;
         Ok(Dynamic::new(value))
     }
 

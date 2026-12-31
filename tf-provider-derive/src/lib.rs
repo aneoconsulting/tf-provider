@@ -152,6 +152,11 @@ impl FieldOptions {
         .map_err(|message| Error::new(field.span(), message))
     }
 
+    /// Can Terraform send a null value, by the constraint
+    fn is_nullable(&self) -> bool {
+        self.optional || self.computed || self.write_only
+    }
+
     /// Check the type `ty` of the attribute, which is the one of the option `type` if there is one
     ///
     /// It must be possible to send it, and it can be null if the attribute can.
@@ -162,7 +167,7 @@ impl FieldOptions {
                 assert!(!::tf_provider::__private::has_dynamic::<#ty>(), #message);
             };
         }
-        if !(self.optional || self.computed || self.write_only) {
+        if !self.is_nullable() {
             return TokenStream::new();
         }
         let message = "an optional, computed, or write-only attribute can be null: wrap the type in a `Value`";
@@ -303,7 +308,19 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 });
             } else {
                 value = quote!(&self.#ident);
-                decoded = quote_spanned!(span=> __map.next_value::<::tf_provider::__private::AttributeOwned<#schema_type, #ty>>()?.0);
+                decoded = match &opts.attr_type {
+                    Some(schema_type) => {
+                        let nullable = opts.is_nullable();
+                        // Only the trait is imported: the type of the field could have the name of the others
+                        quote_spanned!(span=> __map.next_value_seed({
+                            use ::tf_provider::__private::NoWrapper as _;
+                            ::tf_provider::__private::Wrapper::<#ty>::seed::<#schema_type, #nullable>()
+                        })?)
+                    }
+                    None => {
+                        quote_spanned!(span=> __map.next_value::<::tf_provider::__private::AttributeOwned<#ty>>()?.0)
+                    }
+                };
                 let constraint = opts.constraint(field)?;
                 let (sensitive, deprecated) = (opts.sensitive, opts.deprecated);
                 if opts.write_only {
@@ -318,6 +335,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     __info.deprecated = #deprecated;
                     __info
                 }};
+                let schema_type = opts.attr_type.as_ref().unwrap_or(ty);
                 bounds.push(parse_quote! {
                     #schema_type: ::tf_provider::schema::AttributeLike
                 });
@@ -531,6 +549,19 @@ fn expand_tuple(
         quote! {
             type Type = #like::Type;
             const NULLABLE: bool = #like::NULLABLE;
+            const UNKNOWN: bool = #like::UNKNOWN;
+
+            fn decode_element<
+                '__de,
+                __S: ::tf_provider::__private::serde::de::DeserializeSeed<'__de>,
+                __D: ::tf_provider::__private::serde::Deserializer<'__de>,
+            >(
+                __index: usize,
+                __seed: __S,
+                __deserializer: __D,
+            ) -> ::std::result::Result<__S::Value, __D::Error> {
+                #like::decode_element(__index, __seed, __deserializer)
+            }
 
             fn residual(&self) -> ::std::option::Option<
                 ::tf_provider::value::Value<::std::convert::Infallible>
