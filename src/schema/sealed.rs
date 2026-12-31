@@ -85,7 +85,7 @@ pub trait AsStruct: Type {
 /// Terraform type whose fields can be the arguments of a function
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be the arguments of a function",
-    note = "the arguments are the fields of a structure that derives `Schema`, and that has no blocks"
+    note = "the arguments are the fields of a structure that derives `Schema`, and that has no blocks: Terraform requires their names, so a tuple cannot be used"
 )]
 #[expect(unnameable_types, reason = "sealed")]
 pub trait AsArguments: Type {

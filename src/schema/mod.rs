@@ -586,6 +586,8 @@ impl FunctionSchema {
     ///
     /// The input is a structure that derives [`Schema`](derive@Schema), and has no blocks.
     /// Its fields are the arguments, in the same order. Its description is the one of the function.
+    /// A tuple cannot be used: Terraform requires the names of the arguments, and shows them in its messages.
+    ///
     /// The summary can be added afterwards:
     ///
     /// ```

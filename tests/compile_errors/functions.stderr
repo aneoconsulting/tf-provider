@@ -64,7 +64,7 @@ error[E0277]: `(i64, std::string::String)` cannot be the arguments of a function
 30 |     let _ = FunctionSchema::of::<(i64, String), i64>();
    |                                  ^^^^^^^^^^^^^ the trait `schema::sealed::AsArguments` is not implemented for `(i64, std::string::String)`
    |
-   = note: the arguments are the fields of a structure that derives `Schema`, and that has no blocks
+   = note: the arguments are the fields of a structure that derives `Schema`, and that has no blocks: Terraform requires their names, so a tuple cannot be used
    = help: the following other types implement trait `schema::sealed::AsArguments`:
              Struct<T>
              tf_provider::schema::types::Arguments<T>
@@ -80,7 +80,7 @@ error[E0277]: `StructWithBlocks<Blocks>` cannot be the arguments of a function
 31 |     let _ = FunctionSchema::of::<Blocks, i64>();
    |                                  ^^^^^^ the trait `schema::sealed::AsArguments` is not implemented for `StructWithBlocks<Blocks>`
    |
-   = note: the arguments are the fields of a structure that derives `Schema`, and that has no blocks
+   = note: the arguments are the fields of a structure that derives `Schema`, and that has no blocks: Terraform requires their names, so a tuple cannot be used
    = help: the following other types implement trait `schema::sealed::AsArguments`:
              Struct<T>
              tf_provider::schema::types::Arguments<T>
