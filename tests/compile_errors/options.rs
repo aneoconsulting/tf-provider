@@ -47,4 +47,20 @@ enum NotStructure {
     Variant,
 }
 
+/// The structures that are not valid can still be used: there are no other errors
+#[derive(Schema)]
+struct Uses {
+    attribute: Value<Unknown>,
+    list: Value<Vec<SensitiveBlock>>,
+    tuple: Value<(RequiredOptional, NotStructure)>,
+    #[tf(block)]
+    block: Value<ComputedWriteOnly>,
+    #[tf(block)]
+    blocks: Vec<SameName>,
+    #[tf(optional)]
+    nullable: OptionalElement,
+    #[tf(optional, type = types::Object<TypeWithoutConstraint>)]
+    object: serde_json::Value,
+}
+
 fn main() {}

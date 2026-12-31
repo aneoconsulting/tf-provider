@@ -18,21 +18,31 @@
 
 #![warn(missing_docs)]
 
+mod placeholder;
+
 use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::{format_ident, quote, quote_spanned};
 use syn::{
     Attribute, Data, DeriveInput, Error, Expr, ExprLit, Field, Fields, GenericParam, Generics,
     Index, Lifetime, LifetimeParam, Lit, LitInt, LitStr, Result, Token, Type, WherePredicate,
-    ext::IdentExt, parse_macro_input, parse_quote, punctuated::Punctuated, spanned::Spanned,
+    ext::IdentExt, parse_quote, punctuated::Punctuated, spanned::Spanned,
 };
 
 /// Derive the schema, and the serialization, from a structure
 ///
 /// See the documentation of `tf_provider::schema::ValueLike`.
+///
+/// The traits are implemented even if there is an error, so that it is the only one that is reported.
 #[proc_macro_derive(Schema, attributes(tf))]
 pub fn derive_schema(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    expand(parse_macro_input!(input))
-        .unwrap_or_else(Error::into_compile_error)
+    let input = TokenStream::from(input);
+    syn::parse2(input.clone())
+        .and_then(expand)
+        .unwrap_or_else(|err| {
+            let error = err.into_compile_error();
+            let placeholder = placeholder::expand(input);
+            quote!(#error #placeholder)
+        })
         .into()
 }
 
