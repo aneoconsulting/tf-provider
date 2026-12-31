@@ -48,7 +48,7 @@ impl<T: ValueLike + ?Sized> Of<T> {
 /// Contrary to [`AttributeType`], it exists for all the types.
 #[derive(Clone, Copy)]
 pub enum Shape {
-    Text,
+    String,
     Number,
     Bool,
     Dynamic,
@@ -185,7 +185,7 @@ impl Shape {
     fn plain_type(&self, parents: &mut Parents) -> AttributeType {
         let mut plain = |ty: &Element| ty.shape.plain_type(parents);
         match self {
-            Self::Text => AttributeType::String,
+            Self::String => AttributeType::String,
             Self::Number => AttributeType::Number,
             Self::Bool => AttributeType::Bool,
             Self::Dynamic => AttributeType::Any,

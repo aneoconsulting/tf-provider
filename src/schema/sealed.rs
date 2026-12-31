@@ -102,7 +102,7 @@ terraform_type! {
 
 // Aliases of Rust types
 impl Type for String {
-    const SHAPE: Shape = Shape::Text;
+    const SHAPE: Shape = Shape::String;
 }
 impl Type for Bool {
     const SHAPE: Shape = Shape::Bool;
