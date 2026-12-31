@@ -17,7 +17,6 @@ strip = "debuginfo"
 
 [dependencies]
 anyhow = "1.0"
-async-stream = "0.3"
 async-trait = "0.1"
 base64 = "0.23"
 futures = "0.3"
@@ -31,7 +30,7 @@ serde_json = "1.0"
 serde_path_to_error = "0.1"
 time = "0.3"
 tokio = { version = "1.48", features = ["signal"] }
-tokio-stream = { version = "0.1", features = ["net", "sync"] }
+tokio-stream = { version = "0.1", features = ["net"] }
 tokio-util = "0.7"
 tonic = { version = "0.14", features = ["tls-ring", "transport"] }
 tonic-prost = { version = "0.14", features = [] }

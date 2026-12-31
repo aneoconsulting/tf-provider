@@ -17,10 +17,9 @@
 //! Implementation of all the TF plugin gRPC services
 
 use std::pin::Pin;
-use std::{fmt::Write, sync::Arc};
+use std::sync::Arc;
 
-use futures::{Stream, StreamExt};
-use tokio::sync::broadcast;
+use futures::{Stream, StreamExt, stream};
 use tonic::{Request, Response, Status};
 
 use crate::server::Server;
@@ -31,135 +30,43 @@ mod proto {
 }
 pub use proto::*;
 
-#[tonic::async_trait]
-impl grpc_broker_server::GrpcBroker for Arc<Server> {
-    type StartStreamStream = Pin<Box<dyn Stream<Item = Result<ConnInfo, Status>> + Send + 'static>>;
-    async fn start_stream(
-        &self,
-        request: Request<tonic::Streaming<ConnInfo>>,
-    ) -> Result<Response<Self::StartStreamStream>, Status> {
-        let mut stream = request.into_inner();
-        let token = self.cancellation_token.clone();
+type EmptyStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 
-        let io = self.io.clone();
-        let output = async_stream::try_stream! {
-            loop {
-                tokio::select!{
-                    Some(conn_info) = stream.next() => match conn_info {
-                        Ok(conn_info) => {
-                            writeln!(io.stdout(), "relay {}", conn_info).unwrap_or(());
-                            yield conn_info.clone();
-                        },
-                        Err(status) => {
-                            writeln!(io.stderr(), "stream error {}", status).unwrap_or(());
-                        },
-                    },
-                    _ = token.cancelled() => break,
-                };
-            }
-        };
-
-        Ok(Response::new(Box::pin(output) as Self::StartStreamStream))
-    }
+/// Stream without any item, that ends when the server is stopped
+fn empty_stream<T: Send + 'static>(server: &Server) -> Response<EmptyStream<T>> {
+    let stopped = server.cancellation_token.clone().cancelled_owned();
+    Response::new(stream::pending().take_until(stopped).boxed())
 }
 
-impl core::fmt::Display for ConnInfo {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> Result<(), std::fmt::Error> {
-        write!(
-            f,
-            "ConnInfo{{service_id: {}, network: {}, address: {} }}",
-            self.service_id, self.network, self.address
-        )
+/// Providers never open other connections
+#[tonic::async_trait]
+impl grpc_broker_server::GrpcBroker for Arc<Server> {
+    type StartStreamStream = EmptyStream<ConnInfo>;
+    async fn start_stream(
+        &self,
+        _request: Request<tonic::Streaming<ConnInfo>>,
+    ) -> Result<Response<Self::StartStreamStream>, Status> {
+        Ok(empty_stream(self))
     }
 }
 
 #[tonic::async_trait]
 impl grpc_controller_server::GrpcController for Arc<Server> {
-    async fn shutdown(
-        &self,
-        _request: tonic::Request<Empty>,
-    ) -> Result<tonic::Response<Empty>, tonic::Status> {
+    async fn shutdown(&self, _request: Request<Empty>) -> Result<Response<Empty>, Status> {
         self.cancellation_token.cancel();
 
         Ok(Response::new(Empty {}))
     }
 }
 
+/// The outputs of the provider are not forwarded
 #[tonic::async_trait]
 impl grpc_stdio_server::GrpcStdio for Arc<Server> {
-    type StreamStdioStream =
-        Pin<Box<dyn Stream<Item = Result<StdioData, Status>> + Send + 'static>>;
+    type StreamStdioStream = EmptyStream<StdioData>;
     async fn stream_stdio(
         &self,
-        _request: tonic::Request<()>,
-    ) -> Result<tonic::Response<Self::StreamStdioStream>, tonic::Status> {
-        let mut rx = self.io.tx.subscribe();
-        let token = self.cancellation_token.clone();
-
-        let output = async_stream::try_stream! {
-            loop {
-                tokio::select! {
-                    iodata = rx.recv() =>
-                        if let Ok(iodata) = iodata {
-                            yield iodata.clone();
-                        } else if let Err(broadcast::error::RecvError::Lagged(n)) = iodata {
-                            tracing::warn!("IO over grpc lags behind by {n} messages!");
-                        } else {
-                            break;
-                        },
-                    _ = token.cancelled() => break,
-                };
-            }
-        };
-
-        Ok(Response::new(Box::pin(output) as Self::StreamStdioStream))
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct GrpcIoStream<'a> {
-    pub tx: &'a broadcast::Sender<StdioData>,
-    pub channel: i32,
-}
-
-impl std::fmt::Write for GrpcIoStream<'_> {
-    fn write_str(&mut self, s: &str) -> Result<(), std::fmt::Error> {
-        match self.tx.send(StdioData {
-            channel: self.channel,
-            data: s.as_bytes().to_vec(),
-        }) {
-            Ok(_) => Ok(()),
-            Err(_) => Ok(()),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct GrpcIo {
-    pub tx: broadcast::Sender<StdioData>,
-}
-
-impl GrpcIo {
-    pub fn new(capacity: usize) -> Self {
-        let (tx, _) = broadcast::channel(capacity);
-        Self { tx }
-    }
-    pub fn stdout(&self) -> GrpcIoStream<'_> {
-        GrpcIoStream {
-            tx: &self.tx,
-            channel: 1,
-        }
-    }
-    pub fn stderr(&self) -> GrpcIoStream<'_> {
-        GrpcIoStream {
-            tx: &self.tx,
-            channel: 2,
-        }
-    }
-}
-
-impl Default for GrpcIo {
-    fn default() -> Self {
-        Self::new(10)
+        _request: Request<()>,
+    ) -> Result<Response<Self::StreamStdioStream>, Status> {
+        Ok(empty_stream(self))
     }
 }

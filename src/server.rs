@@ -19,7 +19,9 @@
 use std::collections::HashMap;
 use std::env;
 use std::fs::File;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::iter::Map;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, ToSocketAddrs};
+use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
@@ -44,7 +46,6 @@ use crate::tfplugin6::provider_server::ProviderServer;
 
 use crate::data_source::DynamicDataSource;
 use crate::ephemeral_resource::DynamicEphemeralResource;
-use crate::plugin::GrpcIo;
 use crate::provider::DynamicProvider;
 use crate::resource::DynamicResource;
 use crate::utils::CollectDiagnostics;
@@ -108,7 +109,6 @@ impl<D: ?Sized, S> Registry<D, S> {
 /// TF provider server
 pub(crate) struct Server {
     pub(crate) provider: Box<dyn DynamicProvider>,
-    pub(crate) io: GrpcIo,
     pub(crate) cancellation_token: CancellationToken,
 
     pub(crate) init_diags: Diagnostics,
@@ -143,7 +143,6 @@ impl Server {
 
         Self {
             init_diags,
-            io: Default::default(),
             cancellation_token: Default::default(),
             provider,
             schema,
@@ -215,8 +214,7 @@ pub async fn serve_dynamic(name: String, provider: Box<dyn DynamicProvider>) -> 
     }
 
     let server = Arc::new(Server::new(name, provider));
-    let addrs = SockAddrIter::new()?;
-    let (tcp_stream, endpoint) = listen(addrs)?;
+    let (tcp_stream, endpoint) = listen()?;
 
     if let Ok(path) = env::var("PLUGIN_LOG_FILE") {
         // Terraform starts the provider several times per command: keep the previous logs
@@ -281,62 +279,31 @@ async fn ignore_interrupts() -> Result<()> {
     }
 }
 
-#[derive(Copy, Clone)]
-struct SockAddrIter {
-    ip: IpAddr,
-    port: u16,
-    port_max: u16,
-}
+/// Addresses of the local host for a range of ports
+struct LocalPorts(RangeInclusive<u16>);
 
-impl SockAddrIter {
-    fn new_with_ip(ip: IpAddr) -> Result<Self> {
-        let port_min = if let Ok(port) = env::var("PLUGIN_MIN_PORT") {
-            port.parse()?
-        } else {
-            1025_u16
-        };
-        let port_max = if let Ok(port) = env::var("PLUGIN_MAX_PORT") {
-            port.parse()?
-        } else {
-            65535_u16
-        };
-
-        Ok(Self {
-            ip,
-            port: std::cmp::min(port_min, port_max),
-            port_max: std::cmp::max(port_min, port_max),
-        })
-    }
+impl LocalPorts {
+    /// Range given by the environment
     fn new() -> Result<Self> {
-        Self::new_with_ip(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)))
+        let port = |name, default| env::var(name).map_or(Ok(default), |port| port.parse::<u16>());
+        let min = port("PLUGIN_MIN_PORT", 1025)?;
+        let max = port("PLUGIN_MAX_PORT", 65535)?;
+        Ok(Self(min.min(max)..=min.max(max)))
     }
 }
 
-impl Iterator for SockAddrIter {
-    type Item = SocketAddr;
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.port_max == 0 {
-            return None;
-        }
-        let port = self.port;
-        if self.port == self.port_max {
-            self.port_max = 0;
-        } else {
-            self.port += 1;
-        }
-        Some(SocketAddr::new(self.ip, port))
-    }
-}
-
-impl std::net::ToSocketAddrs for SockAddrIter {
-    type Iter = Self;
+impl ToSocketAddrs for LocalPorts {
+    type Iter = Map<RangeInclusive<u16>, fn(u16) -> SocketAddr>;
     fn to_socket_addrs(&self) -> std::io::Result<Self::Iter> {
-        Ok(*self)
+        Ok(self
+            .0
+            .clone()
+            .map(|port| (Ipv4Addr::LOCALHOST, port).into()))
     }
 }
 
-fn listen(addrs: SockAddrIter) -> Result<(impl Stream<Item = std::io::Result<TcpStream>>, String)> {
-    let listener = std::net::TcpListener::bind(addrs)?;
+fn listen() -> Result<(impl Stream<Item = std::io::Result<TcpStream>>, String)> {
+    let listener = TcpListener::bind(LocalPorts::new()?)?;
     listener.set_nonblocking(true)?;
     let endpoint = listener.local_addr()?.to_string();
     let listener = tokio::net::TcpListener::from_std(listener)?;
