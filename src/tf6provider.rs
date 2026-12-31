@@ -16,746 +16,624 @@
 
 //! Implementation of TF gRPC services for the version 6 of the protocol
 
-use std::fmt::Write;
 use std::sync::Arc;
 
-use crate::attribute_path::AttributePathStep;
+use crate::RawValue;
 use crate::diagnostics::Diagnostics;
-use crate::encoding::raw::RawValue;
 use crate::resource::MovedResource;
 use crate::server::Server;
 use crate::tfplugin6 as tf;
-use crate::utils::{CollectDiagnostics, OptionExpand};
+use crate::utils::CollectDiagnostics;
+
+type Reply<T> = Result<tonic::Response<T>, tonic::Status>;
+
+/// Response of a request: the default one is the response of a request that failed
+trait Response: Default {
+    fn report(&mut self, diags: Diagnostics);
+}
+
+macro_rules! responses {
+    ($($request:ident)*) => {$(
+        impl Response for tf::$request::Response {
+            fn report(&mut self, diags: Diagnostics) {
+                self.diagnostics = diags.into();
+            }
+        }
+    )*};
+}
+responses!(
+    validate_provider_config validate_resource_config validate_data_resource_config
+    validate_ephemeral_resource_config upgrade_resource_state configure_provider read_resource
+    plan_resource_change apply_resource_change import_resource_state move_resource_state
+    read_data_source open_ephemeral_resource renew_ephemeral_resource close_ephemeral_resource
+);
+
+impl Response for tf::call_function::Response {
+    fn report(&mut self, diags: Diagnostics) {
+        self.error = diags.into();
+        if self.error.is_some() {
+            self.result = None;
+        }
+    }
+}
+
+/// Handle a request: without a response, there is always an error in the diagnostics
+async fn handle<Request, T: Response>(
+    request: tonic::Request<Request>,
+    handler: impl AsyncFnOnce(&mut Diagnostics, Request) -> Option<T>,
+) -> Reply<T> {
+    let mut diags = Diagnostics::default();
+    let response = handler(&mut diags, request.into_inner()).await;
+    let mut response = response.collect_diagnostics(&mut diags).unwrap_or_default();
+    response.report(diags);
+    Ok(tonic::Response::new(response))
+}
+
+fn server_capabilities() -> Option<tf::ServerCapabilities> {
+    Some(tf::ServerCapabilities {
+        plan_destroy: true,
+        get_provider_schema_optional: false,
+        move_resource_state: true,
+        ..Default::default()
+    })
+}
 
 #[tonic::async_trait]
 impl tf::provider_server::Provider for Arc<Server> {
     async fn get_metadata(
         &self,
         _request: tonic::Request<tf::get_metadata::Request>,
-    ) -> std::result::Result<tonic::Response<tf::get_metadata::Response>, tonic::Status> {
-        let resources = self
-            .resources
-            .keys()
-            .map(|name| tf::get_metadata::ResourceMetadata {
-                type_name: name.clone(),
-            })
-            .collect();
-        let data_sources = self
-            .data_sources
-            .keys()
-            .map(|name| tf::get_metadata::DataSourceMetadata {
-                type_name: name.clone(),
-            })
-            .collect();
-        let ephemeral_resources = self
-            .ephemeral_resources
-            .keys()
-            .map(|name| tf::get_metadata::EphemeralMetadata {
-                type_name: name.clone(),
-            })
-            .collect();
-        let functions = self
-            .functions
-            .keys()
-            .map(|name| tf::get_metadata::FunctionMetadata { name: name.clone() })
-            .collect();
-        Ok(tonic::Response::new(tf::get_metadata::Response {
-            server_capabilities: Some(tf::ServerCapabilities {
-                plan_destroy: true,
-                get_provider_schema_optional: false,
-                move_resource_state: true,
-                ..Default::default()
-            }),
+    ) -> Reply<tf::get_metadata::Response> {
+        use tf::get_metadata::*;
+        Ok(tonic::Response::new(Response {
+            server_capabilities: server_capabilities(),
             diagnostics: self.init_diags.clone().into(),
-            data_sources,
-            resources,
-            ephemeral_resources,
-            functions,
+            data_sources: self
+                .data_sources
+                .names(|type_name| DataSourceMetadata { type_name }),
+            resources: self
+                .resources
+                .names(|type_name| ResourceMetadata { type_name }),
+            ephemeral_resources: self
+                .ephemeral_resources
+                .names(|type_name| EphemeralMetadata { type_name }),
+            functions: self.functions.names(|name| FunctionMetadata { name }),
             ..Default::default()
         }))
     }
     async fn get_provider_schema(
         &self,
         _request: tonic::Request<tf::get_provider_schema::Request>,
-    ) -> Result<tonic::Response<tf::get_provider_schema::Response>, tonic::Status> {
-        let schema = self.schema.as_ref().map(Into::into);
-        let meta_schema = self.meta_schema.as_ref().map(Into::into);
-        let resources = self
-            .resources
-            .iter()
-            .map(|(name, (_, schema))| (name.clone(), schema.into()))
-            .collect();
-        let data_sources = self
-            .data_sources
-            .iter()
-            .map(|(name, (_, schema))| (name.clone(), schema.into()))
-            .collect();
-        let ephemeral_resources = self
-            .ephemeral_resources
-            .iter()
-            .map(|(name, (_, schema))| (name.clone(), schema.into()))
-            .collect();
-        let functions = self
-            .functions
-            .iter()
-            .map(|(name, (_, schema))| (name.clone(), schema.into()))
-            .collect();
-
+    ) -> Reply<tf::get_provider_schema::Response> {
         Ok(tonic::Response::new(tf::get_provider_schema::Response {
-            provider: schema,
-            resource_schemas: resources,
-            data_source_schemas: data_sources,
-            ephemeral_resource_schemas: ephemeral_resources,
+            provider: self.schema.as_ref().map(Into::into),
+            resource_schemas: self.resources.schemas(),
+            data_source_schemas: self.data_sources.schemas(),
+            ephemeral_resource_schemas: self.ephemeral_resources.schemas(),
             diagnostics: self.init_diags.clone().into(),
-            provider_meta: meta_schema,
-            server_capabilities: Some(tf::ServerCapabilities {
-                plan_destroy: true,
-                get_provider_schema_optional: false,
-                move_resource_state: true,
-                ..Default::default()
-            }),
-            functions,
+            provider_meta: self.meta_schema.as_ref().map(Into::into),
+            server_capabilities: server_capabilities(),
+            functions: self.functions.schemas(),
             ..Default::default()
+        }))
+    }
+    async fn get_functions(
+        &self,
+        _request: tonic::Request<tf::get_functions::Request>,
+    ) -> Reply<tf::get_functions::Response> {
+        Ok(tonic::Response::new(tf::get_functions::Response {
+            diagnostics: self.init_diags.clone().into(),
+            functions: self.functions.schemas(),
         }))
     }
     async fn validate_provider_config(
         &self,
         request: tonic::Request<tf::validate_provider_config::Request>,
-    ) -> Result<tonic::Response<tf::validate_provider_config::Response>, tonic::Status> {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
-
-        _ = if let Some(config) = request.config {
-            self.provider.validate(&mut diags, config.into()).await
-        } else {
-            None
-        }
-        .ok_or_else(|| diags.internal_error());
-
-        Ok(tonic::Response::new(
-            tf::validate_provider_config::Response {
-                diagnostics: diags.into(),
-            },
-        ))
+    ) -> Reply<tf::validate_provider_config::Response> {
+        handle(request, async |diags, request| {
+            let config = request.config?.into();
+            self.provider.validate(diags, config).await?;
+            Some(Default::default())
+        })
+        .await
     }
     async fn validate_resource_config(
         &self,
         request: tonic::Request<tf::validate_resource_config::Request>,
-    ) -> Result<tonic::Response<tf::validate_resource_config::Response>, tonic::Status> {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
-
-        _ = if let (Some(resource), Some(config)) = (
-            self.get_resource(&mut diags, &request.type_name),
-            request.config,
-        ) {
-            resource.validate(&mut diags, config.into()).await
-        } else {
-            None
-        }
-        .ok_or_else(|| diags.internal_error());
-
-        Ok(tonic::Response::new(
-            tf::validate_resource_config::Response {
-                diagnostics: diags.into(),
-            },
-        ))
+    ) -> Reply<tf::validate_resource_config::Response> {
+        handle(request, async |diags, request| {
+            let (resource, _) = self.resources.get(diags, &request.type_name)?;
+            resource.validate(diags, request.config?.into()).await?;
+            Some(Default::default())
+        })
+        .await
     }
     async fn validate_data_resource_config(
         &self,
         request: tonic::Request<tf::validate_data_resource_config::Request>,
-    ) -> Result<tonic::Response<tf::validate_data_resource_config::Response>, tonic::Status> {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
-
-        _ = if let (Some(data_source), Some(config)) = (
-            self.get_data_source(&mut diags, &request.type_name),
-            request.config,
-        ) {
-            data_source.validate(&mut diags, config.into()).await
-        } else {
-            None
-        }
-        .ok_or_else(|| diags.internal_error());
-
-        Ok(tonic::Response::new(
-            tf::validate_data_resource_config::Response {
-                diagnostics: diags.into(),
-            },
-        ))
+    ) -> Reply<tf::validate_data_resource_config::Response> {
+        handle(request, async |diags, request| {
+            let (data_source, _) = self.data_sources.get(diags, &request.type_name)?;
+            data_source.validate(diags, request.config?.into()).await?;
+            Some(Default::default())
+        })
+        .await
     }
     async fn upgrade_resource_state(
         &self,
         request: tonic::Request<tf::upgrade_resource_state::Request>,
-    ) -> Result<tonic::Response<tf::upgrade_resource_state::Response>, tonic::Status> {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
-
-        let upgraded_state = if let (Some((resource, schema)), Some(raw_state)) =
-            (self.resources.get(&request.type_name), request.raw_state)
-        {
-            if raw_state.json.is_empty() {
+    ) -> Reply<tf::upgrade_resource_state::Response> {
+        handle(request, async |diags, request| {
+            let (resource, schema) = self.resources.get(diags, &request.type_name)?;
+            let json = request.raw_state?.json;
+            if json.is_empty() {
                 diags.root_error_short("Upgrading from a legacy state is not supported");
-                None
-            } else {
-                let json = RawValue::Json(raw_state.json);
-                if request.version == schema.version {
-                    Some(json)
-                } else {
-                    resource.upgrade(&mut diags, request.version, json).await
-                }
+                return None;
             }
-        } else {
-            None
-        }
-        .collect_diagnostics(&mut diags);
-
-        Ok(tonic::Response::new(tf::upgrade_resource_state::Response {
-            diagnostics: diags.into(),
-            upgraded_state: upgraded_state.map(Into::into),
-        }))
+            let mut state = RawValue::Json(json);
+            if request.version != schema.version {
+                state = resource.upgrade(diags, request.version, state).await?;
+            }
+            Some(tf::upgrade_resource_state::Response {
+                upgraded_state: Some(state.into()),
+                ..Default::default()
+            })
+        })
+        .await
     }
     /// ////// One-time initialization, called before other functions below
     async fn configure_provider(
         &self,
         request: tonic::Request<tf::configure_provider::Request>,
-    ) -> Result<tonic::Response<tf::configure_provider::Response>, tonic::Status> {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
-
-        if let Some(config) = request.config
-            && self
-                .provider
-                .configure(&mut diags, request.terraform_version, config.into())
-                .await
-                .is_none()
-        {
-            diags.internal_error();
-        }
-
-        Ok(tonic::Response::new(tf::configure_provider::Response {
-            diagnostics: diags.into(),
-        }))
+    ) -> Reply<tf::configure_provider::Response> {
+        handle(request, async |diags, request| {
+            let (version, config) = (request.terraform_version, request.config?.into());
+            self.provider.configure(diags, version, config).await?;
+            Some(Default::default())
+        })
+        .await
     }
     /// ////// Managed Resource Lifecycle
     async fn read_resource(
         &self,
         request: tonic::Request<tf::read_resource::Request>,
-    ) -> Result<tonic::Response<tf::read_resource::Response>, tonic::Status> {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
-
-        let (state, private_state) =
-            if let (Some(resource), Some(state), Some(provider_meta_state)) = (
-                self.get_resource(&mut diags, &request.type_name),
-                request.current_state,
-                request.provider_meta,
-            ) {
-                resource
-                    .read(
-                        &mut diags,
-                        state.into(),
-                        request.private,
-                        provider_meta_state.into(),
-                    )
-                    .await
-            } else {
-                // Without an error, Terraform would consider the resource as deleted
-                diags.internal_error();
-                None
-            }
-            .expand();
-
-        Ok(tonic::Response::new(tf::read_resource::Response {
-            new_state: state.map(Into::into),
-            diagnostics: diags.into(),
-            private: private_state.unwrap_or_default(),
-            ..Default::default()
-        }))
+    ) -> Reply<tf::read_resource::Response> {
+        handle(request, async |diags, request| {
+            let (resource, _) = self.resources.get(diags, &request.type_name)?;
+            let state = request.current_state?.into();
+            let meta = request.provider_meta?.into();
+            let read = resource.read(diags, state, request.private, meta).await;
+            // Not an error: without a state, the resource has been deleted
+            let (new_state, private) = read.unzip();
+            Some(tf::read_resource::Response {
+                new_state: new_state.map(Into::into),
+                private: private.unwrap_or_default(),
+                ..Default::default()
+            })
+        })
+        .await
     }
     async fn plan_resource_change(
         &self,
         request: tonic::Request<tf::plan_resource_change::Request>,
-    ) -> Result<tonic::Response<tf::plan_resource_change::Response>, tonic::Status> {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
+    ) -> Reply<tf::plan_resource_change::Response> {
+        handle(request, async |diags, request| {
+            let (resource, _) = self.resources.get(diags, &request.type_name)?;
+            let prior = RawValue::from(request.prior_state?);
+            let proposed = RawValue::from(request.proposed_new_state?);
+            let config = RawValue::from(request.config?);
+            let private = request.prior_private;
+            let meta = request.provider_meta?.into();
 
-        let (state, private_state, triggers) = if let (
-            Some(resource),
-            Some(prior_state),
-            Some(proposed_state),
-            Some(config_state),
-            Some(provider_meta_state),
-        ) = (
-            self.get_resource(&mut diags, &request.type_name),
-            request.prior_state,
-            request.proposed_new_state,
-            request.config,
-            request.provider_meta,
-        ) {
-            let prior_state = RawValue::from(prior_state);
-            let proposed_state = RawValue::from(proposed_state);
-            let config_state = RawValue::from(config_state);
-
-            match (
-                prior_state.is_null(),
-                proposed_state.is_null(),
-                config_state.is_null(),
-            ) {
-                (false, false, false) => {
-                    resource
-                        .plan_update(
-                            &mut diags,
-                            prior_state,
-                            proposed_state,
-                            config_state,
-                            request.prior_private,
-                            provider_meta_state.into(),
-                        )
-                        .await
-                }
-                (false, true, true) => resource
-                    .plan_destroy(
-                        &mut diags,
-                        prior_state,
-                        request.prior_private,
-                        provider_meta_state.into(),
-                    )
-                    .await
-                    .map(|planned_private| (Default::default(), planned_private, vec![])),
-                (true, false, false) => {
-                    if let Some((state, private_state)) = resource
-                        .plan_create(
-                            &mut diags,
-                            proposed_state,
-                            config_state,
-                            provider_meta_state.into(),
-                        )
-                        .await
-                    {
-                        Some((state, private_state, vec![]))
-                    } else {
-                        None
+            let (state, private, triggers) =
+                match (prior.is_null(), proposed.is_null(), config.is_null()) {
+                    (false, false, false) => {
+                        resource
+                            .plan_update(diags, prior, proposed, config, private, meta)
+                            .await?
                     }
-                }
-                _ => {
-                    diags.root_error_short("Resource is planned both for creation and deletion");
-                    None
-                }
-            }
-        } else {
-            None
-        }
-        .map(|(state, private_state, triggers)| {
-            (
-                state.into(),
-                private_state,
-                triggers.into_iter().map(|attr| attr.into()).collect(),
-            )
+                    (false, true, true) => {
+                        let private = resource.plan_destroy(diags, prior, private, meta).await?;
+                        (RawValue::default(), private, vec![])
+                    }
+                    (true, false, false) => {
+                        let (state, private) =
+                            resource.plan_create(diags, proposed, config, meta).await?;
+                        (state, private, vec![])
+                    }
+                    _ => {
+                        diags
+                            .root_error_short("Resource is planned both for creation and deletion");
+                        return None;
+                    }
+                };
+            Some(tf::plan_resource_change::Response {
+                planned_state: Some(state.into()),
+                requires_replace: triggers.into_iter().map(Into::into).collect(),
+                planned_private: private,
+                ..Default::default()
+            })
         })
-        .collect_diagnostics(&mut diags)
-        .expand();
-
-        Ok(tonic::Response::new(tf::plan_resource_change::Response {
-            planned_state: state,
-            requires_replace: triggers.unwrap_or_default(),
-            planned_private: private_state.unwrap_or_default(),
-            diagnostics: diags.into(),
-            legacy_type_system: false,
-            ..Default::default()
-        }))
+        .await
     }
     async fn apply_resource_change(
         &self,
         request: tonic::Request<tf::apply_resource_change::Request>,
-    ) -> Result<tonic::Response<tf::apply_resource_change::Response>, tonic::Status> {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
+    ) -> Reply<tf::apply_resource_change::Response> {
+        handle(request, async |diags, request| {
+            let (resource, _) = self.resources.get(diags, &request.type_name)?;
+            let prior = RawValue::from(request.prior_state?);
+            let planned = RawValue::from(request.planned_state?);
+            let config = RawValue::from(request.config?);
+            let private = request.planned_private;
+            let meta = request.provider_meta?.into();
 
-        let (state, private_state) = if let (
-            Some(resource),
-            Some(prior_state),
-            Some(planned_state),
-            Some(config_state),
-            Some(provider_meta_state),
-        ) = (
-            self.get_resource(&mut diags, &request.type_name),
-            request.prior_state,
-            request.planned_state,
-            request.config,
-            request.provider_meta,
-        ) {
-            let prior_state = RawValue::from(prior_state);
-            let planned_state = RawValue::from(planned_state);
-            let config_state = RawValue::from(config_state);
-
-            match (
-                prior_state.is_null(),
-                planned_state.is_null(),
-                config_state.is_null(),
-            ) {
+            let (state, private) = match (prior.is_null(), planned.is_null(), config.is_null()) {
                 (false, false, false) => {
                     resource
-                        .update(
-                            &mut diags,
-                            prior_state,
-                            planned_state,
-                            config_state,
-                            request.planned_private,
-                            provider_meta_state.into(),
-                        )
-                        .await
+                        .update(diags, prior, planned, config, private, meta)
+                        .await?
                 }
-                (false, true, true) => resource
-                    .destroy(
-                        &mut diags,
-                        prior_state,
-                        request.planned_private,
-                        provider_meta_state.into(),
-                    )
-                    .await
-                    .map(|()| (Default::default(), vec![])),
+                (false, true, true) => {
+                    resource.destroy(diags, prior, private, meta).await?;
+                    Default::default()
+                }
                 (true, false, false) => {
                     resource
-                        .create(
-                            &mut diags,
-                            planned_state,
-                            config_state,
-                            request.planned_private,
-                            provider_meta_state.into(),
-                        )
-                        .await
+                        .create(diags, planned, config, private, meta)
+                        .await?
                 }
                 _ => {
                     diags.root_error_short("Resource is marked both for creation and deletion");
-                    None
+                    return None;
                 }
-            }
-        } else {
-            None
-        }
-        .collect_diagnostics(&mut diags)
-        .expand();
-
-        Ok(tonic::Response::new(tf::apply_resource_change::Response {
-            new_state: state.map(Into::into),
-            private: private_state.unwrap_or_default(),
-            diagnostics: diags.into(),
-            legacy_type_system: false,
-            ..Default::default()
-        }))
+            };
+            Some(tf::apply_resource_change::Response {
+                new_state: Some(state.into()),
+                private,
+                ..Default::default()
+            })
+        })
+        .await
     }
     async fn import_resource_state(
         &self,
         request: tonic::Request<tf::import_resource_state::Request>,
-    ) -> Result<tonic::Response<tf::import_resource_state::Response>, tonic::Status> {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
-
-        let imported = if let Some(resource) = self.get_resource(&mut diags, &request.type_name) {
-            resource.import(&mut diags, request.id).await
-        } else {
-            None
-        }
-        .collect_diagnostics(&mut diags)
-        .map(
-            |(state, private_state)| tf::import_resource_state::ImportedResource {
-                type_name: request.type_name,
-                state: Some(state.into()),
-                private: private_state,
+    ) -> Reply<tf::import_resource_state::Response> {
+        handle(request, async |diags, request| {
+            let (resource, _) = self.resources.get(diags, &request.type_name)?;
+            let (state, private) = resource.import(diags, request.id).await?;
+            Some(tf::import_resource_state::Response {
+                imported_resources: vec![tf::import_resource_state::ImportedResource {
+                    type_name: request.type_name,
+                    state: Some(state.into()),
+                    private,
+                    ..Default::default()
+                }],
                 ..Default::default()
-            },
-        );
-
-        Ok(tonic::Response::new(tf::import_resource_state::Response {
-            imported_resources: imported.into_iter().collect(),
-            diagnostics: diags.into(),
-            ..Default::default()
-        }))
+            })
+        })
+        .await
     }
-
     async fn move_resource_state(
         &self,
         request: tonic::Request<tf::move_resource_state::Request>,
-    ) -> std::result::Result<tonic::Response<tf::move_resource_state::Response>, tonic::Status>
-    {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
-
-        let moved = if let (Some(resource), Some(source_state)) = (
-            self.get_resource(&mut diags, &request.target_type_name),
-            request.source_state,
-        ) {
-            if source_state.json.is_empty() {
+    ) -> Reply<tf::move_resource_state::Response> {
+        handle(request, async |diags, request| {
+            let (resource, _) = self.resources.get(diags, &request.target_type_name)?;
+            let json = request.source_state?.json;
+            if json.is_empty() {
                 diags.root_error_short("Moving from a legacy state is not supported");
-                None
-            } else {
-                let source = MovedResource {
-                    provider_address: request.source_provider_address,
-                    type_name: request.source_type_name,
-                    schema_version: request.source_schema_version,
-                    state: RawValue::Json(source_state.json),
-                    private_state: request.source_private,
-                };
-                resource.move_from_state(&mut diags, source).await
+                return None;
             }
-        } else {
-            None
-        }
-        .collect_diagnostics(&mut diags);
-        let (state, private_state) = moved.unzip();
-
-        Ok(tonic::Response::new(tf::move_resource_state::Response {
-            diagnostics: diags.into(),
-            target_private: private_state.unwrap_or_default(),
-            target_state: state.map(Into::into),
-            ..Default::default()
-        }))
+            let source = MovedResource {
+                provider_address: request.source_provider_address,
+                type_name: request.source_type_name,
+                schema_version: request.source_schema_version,
+                state: RawValue::Json(json),
+                private_state: request.source_private,
+            };
+            let (state, private) = resource.move_from_state(diags, source).await?;
+            Some(tf::move_resource_state::Response {
+                target_state: Some(state.into()),
+                target_private: private,
+                ..Default::default()
+            })
+        })
+        .await
     }
     async fn read_data_source(
         &self,
         request: tonic::Request<tf::read_data_source::Request>,
-    ) -> Result<tonic::Response<tf::read_data_source::Response>, tonic::Status> {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
-
-        let state = if let (Some(data_source), Some(config), Some(provider_meta_state)) = (
-            self.get_data_source(&mut diags, &request.type_name),
-            request.config,
-            request.provider_meta,
-        ) {
-            data_source
-                .read(&mut diags, config.into(), provider_meta_state.into())
-                .await
-        } else {
-            None
-        }
-        .collect_diagnostics(&mut diags);
-
-        Ok(tonic::Response::new(tf::read_data_source::Response {
-            state: state.map(Into::into),
-            diagnostics: diags.into(),
-            ..Default::default()
-        }))
+    ) -> Reply<tf::read_data_source::Response> {
+        handle(request, async |diags, request| {
+            let (data_source, _) = self.data_sources.get(diags, &request.type_name)?;
+            let config = request.config?.into();
+            let meta = request.provider_meta?.into();
+            let state = data_source.read(diags, config, meta).await?;
+            Some(tf::read_data_source::Response {
+                state: Some(state.into()),
+                ..Default::default()
+            })
+        })
+        .await
     }
     async fn validate_ephemeral_resource_config(
         &self,
         request: tonic::Request<tf::validate_ephemeral_resource_config::Request>,
-    ) -> Result<tonic::Response<tf::validate_ephemeral_resource_config::Response>, tonic::Status>
-    {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
-
-        _ = if let (Some(resource), Some(config)) = (
-            self.get_ephemeral_resource(&mut diags, &request.type_name),
-            request.config,
-        ) {
-            resource.validate(&mut diags, config.into()).await
-        } else {
-            None
-        }
-        .collect_diagnostics(&mut diags);
-
-        Ok(tonic::Response::new(
-            tf::validate_ephemeral_resource_config::Response {
-                diagnostics: diags.into(),
-            },
-        ))
+    ) -> Reply<tf::validate_ephemeral_resource_config::Response> {
+        handle(request, async |diags, request| {
+            let (resource, _) = self.ephemeral_resources.get(diags, &request.type_name)?;
+            resource.validate(diags, request.config?.into()).await?;
+            Some(Default::default())
+        })
+        .await
     }
     async fn open_ephemeral_resource(
         &self,
         request: tonic::Request<tf::open_ephemeral_resource::Request>,
-    ) -> Result<tonic::Response<tf::open_ephemeral_resource::Response>, tonic::Status> {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
-
-        let (state, private_state, renew_at) = if let (Some(resource), Some(config)) = (
-            self.get_ephemeral_resource(&mut diags, &request.type_name),
-            request.config,
-        ) {
-            resource.open(&mut diags, config.into()).await
-        } else {
-            None
-        }
-        .collect_diagnostics(&mut diags)
-        .map_or((None, None, None), |(state, private_state, renew_at)| {
-            (Some(state.into()), Some(private_state), renew_at)
-        });
-
-        Ok(tonic::Response::new(
-            tf::open_ephemeral_resource::Response {
-                result: state,
-                private: private_state,
+    ) -> Reply<tf::open_ephemeral_resource::Response> {
+        handle(request, async |diags, request| {
+            let (resource, _) = self.ephemeral_resources.get(diags, &request.type_name)?;
+            let (state, private, renew_at) = resource.open(diags, request.config?.into()).await?;
+            Some(tf::open_ephemeral_resource::Response {
+                result: Some(state.into()),
+                private: Some(private),
                 renew_at: renew_at.map(Into::into),
-                diagnostics: diags.into(),
                 ..Default::default()
-            },
-        ))
+            })
+        })
+        .await
     }
     async fn renew_ephemeral_resource(
         &self,
         request: tonic::Request<tf::renew_ephemeral_resource::Request>,
-    ) -> Result<tonic::Response<tf::renew_ephemeral_resource::Response>, tonic::Status> {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
-        let request_private = request.private.unwrap_or_default();
-
-        let (private_state, renew_at) =
-            match self.get_ephemeral_resource(&mut diags, &request.type_name) {
-                Some(resource) => resource.renew(&mut diags, request_private.clone()).await,
+    ) -> Reply<tf::renew_ephemeral_resource::Response> {
+        handle(request, async |diags, request| {
+            let private = request.private.unwrap_or_default();
+            let renewed = match self.ephemeral_resources.get(diags, &request.type_name) {
+                Some((resource, _)) => resource.renew(diags, private.clone()).await,
                 None => None,
-            }
-            .collect_diagnostics(&mut diags)
+            };
             // If the renewal fails, OpenTofu closes the resource with the private state returned here
-            .unwrap_or((request_private, None));
-
-        Ok(tonic::Response::new(
-            tf::renew_ephemeral_resource::Response {
-                private: Some(private_state),
+            let (private, renew_at) = renewed
+                .collect_diagnostics(diags)
+                .unwrap_or((private, None));
+            Some(tf::renew_ephemeral_resource::Response {
+                private: Some(private),
                 renew_at: renew_at.map(Into::into),
-                diagnostics: diags.into(),
-            },
-        ))
+                ..Default::default()
+            })
+        })
+        .await
     }
     async fn close_ephemeral_resource(
         &self,
         request: tonic::Request<tf::close_ephemeral_resource::Request>,
-    ) -> Result<tonic::Response<tf::close_ephemeral_resource::Response>, tonic::Status> {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
-
-        _ = match self.get_ephemeral_resource(&mut diags, &request.type_name) {
-            Some(resource) => {
-                resource
-                    .close(&mut diags, request.private.unwrap_or_default())
-                    .await
-            }
-            None => None,
-        }
-        .collect_diagnostics(&mut diags);
-
-        Ok(tonic::Response::new(
-            tf::close_ephemeral_resource::Response {
-                diagnostics: diags.into(),
-            },
-        ))
-    }
-    async fn get_functions(
-        &self,
-        _request: tonic::Request<tf::get_functions::Request>,
-    ) -> std::result::Result<tonic::Response<tf::get_functions::Response>, tonic::Status> {
-        let functions = self
-            .functions
-            .iter()
-            .map(|(name, (_, schema))| (name.clone(), schema.into()))
-            .collect();
-        Ok(tonic::Response::new(tf::get_functions::Response {
-            diagnostics: self.init_diags.clone().into(),
-            functions,
-        }))
+    ) -> Reply<tf::close_ephemeral_resource::Response> {
+        handle(request, async |diags, request| {
+            let (resource, _) = self.ephemeral_resources.get(diags, &request.type_name)?;
+            let private = request.private.unwrap_or_default();
+            resource.close(diags, private).await?;
+            Some(Default::default())
+        })
+        .await
     }
     async fn call_function(
         &self,
         request: tonic::Request<tf::call_function::Request>,
-    ) -> std::result::Result<tonic::Response<tf::call_function::Response>, tonic::Status> {
-        let request = request.into_inner();
-        let mut diags = Diagnostics::default();
-
-        let result = if let Some(function) = self.get_function(&mut diags, &request.name) {
-            function
-                .call(
-                    &mut diags,
-                    request.arguments.into_iter().map(Into::into).collect(),
-                )
-                .await
-        } else {
-            None
-        }
-        .collect_diagnostics(&mut diags);
-
-        #[derive(Debug, Clone, Copy)]
-        enum Index {
-            None,
-            Mixed,
-            Unique(i64),
-        }
-
-        // Check if all diagnostics have the same index, if any
-        let mut idx = Index::None;
-        for diag in [&diags.errors, &diags.warnings].into_iter().flatten() {
-            match (idx, diag.attribute.steps.as_slice()) {
-                (Index::None, [AttributePathStep::Index(j)]) => {
-                    idx = Index::Unique(*j);
-                }
-                (Index::Unique(i), [AttributePathStep::Index(j)]) if i == *j => (),
-                _ => {
-                    idx = Index::Mixed;
-                }
-            }
-        }
-
-        if diags.errors.is_empty() && !diags.warnings.is_empty() {
-            diags.root_error_short("Function has emitted warnings");
-        }
-
-        // Format error message
-        let (result, error) = if diags.errors.is_empty() {
-            (result, None)
-        } else {
-            let mut message = String::new();
-            let has_warnings = !diags.warnings.is_empty();
-            for (diags, warning) in [(&diags.errors, false), (&diags.warnings, true)].into_iter() {
-                let prefix = match (warning, has_warnings) {
-                    (true, _) => "Warning: ",
-                    (false, true) => "Error: ",
-                    (false, false) => "",
-                };
-
-                for diag in diags {
-                    if !message.is_empty() {
-                        _ = writeln!(&mut message);
-                    }
-                    _ = write!(&mut message, "{prefix}");
-
-                    if let (Index::None | Index::Mixed, [AttributePathStep::Index(j)]) =
-                        (idx, diag.attribute.steps.as_slice())
-                    {
-                        _ = write!(&mut message, "Argument #{}: ", *j + 1);
-                    };
-                    _ = write!(&mut message, "{}", diag.summary);
-                    if !diag.detail.is_empty() {
-                        _ = write!(&mut message, "\n  {}", diag.detail);
-                    }
-                }
-            }
-
-            (
-                None,
-                Some(tf::FunctionError {
-                    text: message,
-                    function_argument: if let Index::Unique(i) = idx {
-                        Some(i)
-                    } else {
-                        None
-                    },
-                }),
-            )
-        };
-
-        Ok(tonic::Response::new(tf::call_function::Response {
-            error,
-            result: result.map(Into::into),
-        }))
+    ) -> Reply<tf::call_function::Response> {
+        handle(request, async |diags, request| {
+            let (function, _) = self.functions.get(diags, &request.name)?;
+            let arguments = request.arguments.into_iter().map(Into::into).collect();
+            let result = function.call(diags, arguments).await?;
+            Some(tf::call_function::Response {
+                result: Some(result.into()),
+                error: None,
+            })
+        })
+        .await
     }
     /// ////// Graceful Shutdown
     async fn stop_provider(
         &self,
         _request: tonic::Request<tf::stop_provider::Request>,
-    ) -> Result<tonic::Response<tf::stop_provider::Response>, tonic::Status> {
+    ) -> Reply<tf::stop_provider::Response> {
         self.cancellation_token.cancel();
+        Ok(tonic::Response::new(Default::default()))
+    }
+}
 
-        Ok(tonic::Response::new(tf::stop_provider::Response {
-            error: "".to_string(),
-        }))
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use async_trait::async_trait;
+
+    use super::{tf::provider_server::Provider as _, *};
+    use crate::{
+        AttributePath, DynamicProvider, DynamicResource, Provider, Resource, map, schema::Schema,
+        value::ValueEmpty,
+    };
+
+    /// The private state tells what happens when it is read
+    struct TestResource;
+
+    #[async_trait]
+    impl Resource for TestResource {
+        type State<'a> = ValueEmpty;
+        type PrivateState<'a> = String;
+        type ProviderMetaState<'a> = ValueEmpty;
+
+        fn schema(&self, _diags: &mut Diagnostics) -> Option<Schema> {
+            Some(Schema {
+                version: 1,
+                block: Default::default(),
+            })
+        }
+        async fn read<'a>(
+            &self,
+            diags: &mut Diagnostics,
+            state: ValueEmpty,
+            private_state: String,
+            _meta: ValueEmpty,
+        ) -> Option<(ValueEmpty, String)> {
+            match private_state.as_str() {
+                "deleted" => None,
+                "failed" => {
+                    diags.root_error_short("cannot read");
+                    None
+                }
+                _ => Some((state, private_state)),
+            }
+        }
+        async fn plan_create<'a>(
+            &self,
+            _diags: &mut Diagnostics,
+            _proposed_state: ValueEmpty,
+            _config_state: ValueEmpty,
+            _meta: ValueEmpty,
+        ) -> Option<(ValueEmpty, String)> {
+            None
+        }
+        async fn plan_update<'a>(
+            &self,
+            _diags: &mut Diagnostics,
+            _prior_state: ValueEmpty,
+            _proposed_state: ValueEmpty,
+            _config_state: ValueEmpty,
+            _private_state: String,
+            _meta: ValueEmpty,
+        ) -> Option<(ValueEmpty, String, Vec<AttributePath>)> {
+            None
+        }
+        async fn plan_destroy<'a>(
+            &self,
+            _diags: &mut Diagnostics,
+            _prior_state: ValueEmpty,
+            _private_state: String,
+            _meta: ValueEmpty,
+        ) -> Option<String> {
+            None
+        }
+        async fn create<'a>(
+            &self,
+            _diags: &mut Diagnostics,
+            _planned_state: ValueEmpty,
+            _config_state: ValueEmpty,
+            _private_state: String,
+            _meta: ValueEmpty,
+        ) -> Option<(ValueEmpty, String)> {
+            None
+        }
+        async fn update<'a>(
+            &self,
+            _diags: &mut Diagnostics,
+            _prior_state: ValueEmpty,
+            _planned_state: ValueEmpty,
+            _config_state: ValueEmpty,
+            _private_state: String,
+            _meta: ValueEmpty,
+        ) -> Option<(ValueEmpty, String)> {
+            None
+        }
+        async fn destroy<'a>(
+            &self,
+            _diags: &mut Diagnostics,
+            _prior_state: ValueEmpty,
+            _private_state: String,
+            _meta: ValueEmpty,
+        ) -> Option<()> {
+            None
+        }
+    }
+
+    struct TestProvider;
+
+    #[async_trait]
+    impl Provider for TestProvider {
+        type Config<'a> = ValueEmpty;
+        type MetaState<'a> = ValueEmpty;
+
+        fn schema(&self, diags: &mut Diagnostics) -> Option<Schema> {
+            Resource::schema(&TestResource, diags)
+        }
+        fn get_resources(
+            &self,
+            _diags: &mut Diagnostics,
+        ) -> Option<HashMap<String, Box<dyn DynamicResource>>> {
+            Some(map! { "resource" => TestResource })
+        }
+    }
+
+    fn block_on(test: impl Future<Output = ()>) {
+        // Miri does not support the IO driver enabled by `#[tokio::test]` on all the platforms
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        runtime.unwrap().block_on(test);
+    }
+
+    fn empty() -> Option<tf::DynamicValue> {
+        Some(RawValue::MessagePack(vec![0x80]).into())
+    }
+
+    fn errors(diags: Vec<tf::Diagnostic>) -> Vec<String> {
+        diags.into_iter().map(|diag| diag.summary).collect()
+    }
+
+    /// Without a state nor an error, Terraform considers that the resource is deleted
+    #[test]
+    fn only_deleted_resources_have_no_state() {
+        let provider: Box<dyn DynamicProvider> = TestProvider.into();
+        let server = Arc::new(Server::new("test".into(), provider));
+        let read = async |name: &str, private: &str, provider_meta| {
+            let mut diags = Diagnostics::default();
+            let request = tf::read_resource::Request {
+                type_name: name.into(),
+                current_state: empty(),
+                private: RawValue::serialize_private_state(&mut diags, &private).unwrap(),
+                provider_meta,
+                ..Default::default()
+            };
+            let response = server.read_resource(tonic::Request::new(request));
+            let response = response.await.unwrap().into_inner();
+            (response.new_state.is_some(), errors(response.diagnostics))
+        };
+        block_on(async {
+            let name = "test_resource";
+            assert_eq!(read(name, "found", empty()).await, (true, vec![]));
+            assert_eq!(read(name, "deleted", empty()).await, (false, vec![]));
+
+            let failed = |error: &str| (false, vec![error.to_string()]);
+            assert_eq!(read(name, "failed", empty()).await, failed("cannot read"));
+            assert_eq!(read(name, "found", None).await, failed("Internal error"));
+            let unknown = failed("Could not find resource `other` in provider");
+            assert_eq!(read("other", "found", empty()).await, unknown);
+        });
+    }
+
+    #[test]
+    fn silent_failure() {
+        let server = Arc::new(Server::new("test".into(), TestProvider.into()));
+        block_on(async {
+            let request = tf::import_resource_state::Request {
+                type_name: "test_resource".into(),
+                ..Default::default()
+            };
+            let imported = server.import_resource_state(tonic::Request::new(request));
+            let diags = imported.await.unwrap().into_inner().diagnostics;
+            assert_eq!(errors(diags), ["Import is not supported"]);
+
+            let request = tf::plan_resource_change::Request {
+                type_name: "test_resource".into(),
+                prior_state: Some(RawValue::default().into()),
+                proposed_new_state: empty(),
+                config: empty(),
+                provider_meta: empty(),
+                ..Default::default()
+            };
+            let planned = server.plan_resource_change(tonic::Request::new(request));
+            let diags = planned.await.unwrap().into_inner().diagnostics;
+            assert_eq!(errors(diags), ["Internal error"]);
+        });
     }
 }

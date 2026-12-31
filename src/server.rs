@@ -16,7 +16,6 @@
 
 //! [`Server`] module
 
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::env;
 use std::fs::File;
@@ -48,6 +47,7 @@ use crate::ephemeral_resource::DynamicEphemeralResource;
 use crate::plugin::GrpcIo;
 use crate::provider::DynamicProvider;
 use crate::resource::DynamicResource;
+use crate::utils::CollectDiagnostics;
 use crate::{Diagnostics, schema::Schema};
 
 const CORE_PROTOCOL_VERSION: u8 = 1;
@@ -59,6 +59,52 @@ const MAGIC_COOKIE_VALUE: &str = "d602bf8f470bc67ca7faa0386276bbdd4330efaf76d1a2
 /// Maximum size of the messages received from Terraform (same as terraform-plugin-go)
 const MAX_MESSAGE_SIZE: usize = 256 << 20;
 
+/// Resources, data sources, ephemeral resources, or functions of the provider, with their schema
+pub(crate) struct Registry<D: ?Sized, S> {
+    kind: &'static str,
+    items: HashMap<String, (Box<D>, S)>,
+}
+
+impl<D: ?Sized, S> Registry<D, S> {
+    fn new(
+        diags: &mut Diagnostics,
+        kind: &'static str,
+        prefix: &str,
+        items: Option<HashMap<String, Box<D>>>,
+        schema: impl Fn(&D, &mut Diagnostics) -> Option<S>,
+    ) -> Self {
+        let items = items.collect_diagnostics(diags).unwrap_or_default();
+        let items = items.into_iter().filter_map(|(name, item)| {
+            let schema = schema(&item, diags).collect_diagnostics(diags)?;
+            Some((format!("{prefix}{name}"), (item, schema)))
+        });
+        Self {
+            kind,
+            items: items.collect(),
+        }
+    }
+
+    pub fn get(&self, diags: &mut Diagnostics, name: &str) -> Option<&(Box<D>, S)> {
+        let item = self.items.get(name);
+        if item.is_none() {
+            let kind = self.kind;
+            diags.root_error_short(format!("Could not find {kind} `{name}` in provider"));
+        }
+        item
+    }
+
+    pub fn names<T>(&self, metadata: impl Fn(String) -> T) -> Vec<T> {
+        self.items.keys().cloned().map(metadata).collect()
+    }
+
+    pub fn schemas<T: for<'a> From<&'a S>>(&self) -> HashMap<String, T> {
+        let schemas = self.items.iter();
+        schemas
+            .map(|(name, (_, schema))| (name.clone(), schema.into()))
+            .collect()
+    }
+}
+
 /// TF provider server
 pub(crate) struct Server {
     pub(crate) provider: Box<dyn DynamicProvider>,
@@ -68,145 +114,44 @@ pub(crate) struct Server {
     pub(crate) init_diags: Diagnostics,
     pub(crate) schema: Option<Schema>,
     pub(crate) meta_schema: Option<Schema>,
-    pub(crate) resources: HashMap<String, (Box<dyn DynamicResource>, Schema)>,
-    pub(crate) data_sources: HashMap<String, (Box<dyn DynamicDataSource>, Schema)>,
-    pub(crate) ephemeral_resources: HashMap<String, (Box<dyn DynamicEphemeralResource>, Schema)>,
-    pub(crate) functions: HashMap<String, (Box<dyn DynamicFunction>, FunctionSchema)>,
+    pub(crate) resources: Registry<dyn DynamicResource, Schema>,
+    pub(crate) data_sources: Registry<dyn DynamicDataSource, Schema>,
+    pub(crate) ephemeral_resources: Registry<dyn DynamicEphemeralResource, Schema>,
+    pub(crate) functions: Registry<dyn DynamicFunction, FunctionSchema>,
 }
 
 impl Server {
     pub fn new(provider_name: String, provider: Box<dyn DynamicProvider>) -> Self {
-        let mut diags = Default::default();
-        let has_errors = Cell::new(false);
-        let set_error = || {
-            has_errors.set(true);
-            None
-        };
-        let schema = provider.schema(&mut diags).or_else(set_error);
-        let meta_schema = provider.meta_schema(&mut diags).or_else(set_error);
-        let resources = provider
-            .get_resources(&mut diags)
-            .or_else(|| {
-                has_errors.set(true);
-                None
-            })
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(name, resource)| {
-                let schema = resource.schema(&mut diags).or_else(set_error)?;
-                Some((format!("{}_{}", provider_name, name), (resource, schema)))
-            })
-            .collect();
-        let data_sources = provider
-            .get_data_sources(&mut diags)
-            .or_else(|| {
-                has_errors.set(true);
-                None
-            })
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(name, data_source)| {
-                let schema = data_source.schema(&mut diags).or_else(set_error)?;
-                Some((format!("{}_{}", provider_name, name), (data_source, schema)))
-            })
-            .collect();
-        let ephemeral_resources = provider
-            .get_ephemeral_resources(&mut diags)
-            .or_else(|| {
-                has_errors.set(true);
-                None
-            })
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(name, resource)| {
-                let schema = resource.schema(&mut diags).or_else(set_error)?;
-                Some((format!("{}_{}", provider_name, name), (resource, schema)))
-            })
-            .collect();
-        let functions = provider
-            .get_functions(&mut diags)
-            .or_else(|| {
-                has_errors.set(true);
-                None
-            })
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(name, function)| match function.schema(&mut diags) {
-                Some(schema) => Some((name, (function, schema))),
-                None => {
-                    has_errors.set(true);
-                    None
-                }
-            })
-            .collect();
-
-        if has_errors.get() {
-            diags.internal_error()
-        }
+        let mut init_diags = Diagnostics::default();
+        let diags = &mut init_diags;
+        let prefix = &format!("{provider_name}_");
+        let schema = provider.schema(diags).collect_diagnostics(diags);
+        let meta_schema = provider.meta_schema(diags).collect_diagnostics(diags);
+        let items = provider.get_resources(diags);
+        let resources = Registry::new(diags, "resource", prefix, items, |r, diags| r.schema(diags));
+        let items = provider.get_data_sources(diags);
+        let data_sources = Registry::new(diags, "data source", prefix, items, |d, diags| {
+            d.schema(diags)
+        });
+        let items = provider.get_ephemeral_resources(diags);
+        let ephemeral_resources =
+            Registry::new(diags, "ephemeral resource", prefix, items, |e, diags| {
+                e.schema(diags)
+            });
+        let items = provider.get_functions(diags);
+        let functions = Registry::new(diags, "function", "", items, |f, diags| f.schema(diags));
 
         Self {
-            provider,
+            init_diags,
             io: Default::default(),
             cancellation_token: Default::default(),
-            init_diags: diags,
+            provider,
             schema,
             meta_schema,
             resources,
             data_sources,
             ephemeral_resources,
             functions,
-        }
-    }
-
-    pub(crate) fn get_resource<'a>(
-        &'a self,
-        diags: &mut Diagnostics,
-        name: &str,
-    ) -> Option<&'a dyn DynamicResource> {
-        if let Some(resource) = self.resources.get(name) {
-            Some(resource.0.as_ref())
-        } else {
-            diags.root_error_short(format!("Could not find resource `{}` in provider", name));
-            None
-        }
-    }
-    pub(crate) fn get_data_source<'a>(
-        &'a self,
-        diags: &mut Diagnostics,
-        name: &str,
-    ) -> Option<&'a dyn DynamicDataSource> {
-        if let Some(data_source) = self.data_sources.get(name) {
-            Some(data_source.0.as_ref())
-        } else {
-            diags.root_error_short(format!("Could not find data source `{}` in provider", name));
-            None
-        }
-    }
-    pub(crate) fn get_ephemeral_resource<'a>(
-        &'a self,
-        diags: &mut Diagnostics,
-        name: &str,
-    ) -> Option<&'a dyn DynamicEphemeralResource> {
-        if let Some(resource) = self.ephemeral_resources.get(name) {
-            Some(resource.0.as_ref())
-        } else {
-            diags.root_error_short(format!(
-                "Could not find ephemeral resource `{}` in provider",
-                name
-            ));
-            None
-        }
-    }
-    pub(crate) fn get_function<'a>(
-        &'a self,
-        diags: &mut Diagnostics,
-        name: &str,
-    ) -> Option<&'a dyn DynamicFunction> {
-        if let Some(function) = self.functions.get(name) {
-            Some(function.0.as_ref())
-        } else {
-            diags.root_error_short(format!("Could not find function `{}` in provider", name));
-            None
         }
     }
 }

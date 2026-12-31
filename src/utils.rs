@@ -41,12 +41,6 @@ pub trait OptionFactor {
     type Output;
     fn factor(self) -> Self::Output;
 }
-/// Each value separately
-pub trait OptionExpand {
-    type Output;
-    fn expand(self) -> Self::Output;
-}
-
 pub trait CollectDiagnostics {
     type Output;
     fn collect_diagnostics(self, diags: &mut Diagnostics) -> Self::Output;
@@ -96,15 +90,6 @@ macro_rules! option_tuple {
             type Output = Option<($($name,)*)>;
             fn factor(self) -> Self::Output {
                 Some(($(self.$index?,)*))
-            }
-        }
-        impl<$($name),*> OptionExpand for Option<($($name,)*)> {
-            type Output = ($(Option<$name>,)*);
-            fn expand(self) -> Self::Output {
-                match self {
-                    Some(values) => ($(Some(values.$index),)*),
-                    None => ($(None::<$name>,)*),
-                }
             }
         }
     };
