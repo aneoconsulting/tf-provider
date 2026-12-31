@@ -229,7 +229,14 @@ impl<'de> de::SeqAccess<'de> for Decoder<'de> {
         self.params = params;
         match param.decode(seed) {
             Ok(value) => Ok(Some(value)),
-            Err((_, message)) => Err(DecoderError::Argument(index, message)),
+            Err((path, message)) => {
+                let message = if path.steps.is_empty() {
+                    message
+                } else {
+                    format!("could not decode `{path}`: {message}")
+                };
+                Err(DecoderError::Argument(index, message))
+            }
         }
     }
 
@@ -300,6 +307,12 @@ mod tests {
             error(&[json("null"), json("2")]),
             DecoderError::Argument(0, message) if message.starts_with("invalid type: null")
         ));
+        let error = decode::<(Vec<Vec<i64>>,)>(&[json("[[1], [2, null]]")]).0;
+        assert!(matches!(
+            error.unwrap_err(),
+            DecoderError::Argument(0, message) if message.starts_with("could not decode `[1][1]`: invalid type: null")
+        ));
+        let error = |params: &[RawValue]| decode::<(i64, i64)>(params).0.unwrap_err();
         assert!(matches!(
             error(&[json("1")]),
             DecoderError::Custom(message) if message.starts_with("invalid length 1")
