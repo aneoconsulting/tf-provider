@@ -18,7 +18,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize, de};
 
-use crate::{Diagnostics, raw::RawValue, schema::FunctionSchema};
+use crate::{Diagnostics, encoding::raw::RawValue, schema::FunctionSchema};
 
 #[async_trait]
 /// Trait for implementing a function with automatic serialization/deserialization

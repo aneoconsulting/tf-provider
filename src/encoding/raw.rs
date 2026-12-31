@@ -16,10 +16,8 @@
 
 //! [`RawValue`] module
 
-use std::fmt::Display;
-
 use crate::{attribute_path::AttributePath, diagnostics::Diagnostics, tfplugin6};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_path_to_error::Segment;
 
 /// Encode a dynamic value with either Message Pack or JSON encoding
@@ -31,13 +29,25 @@ pub enum RawValue {
     Json(Vec<u8>),
 }
 
-const NULL_MESSAGE_PACK: [u8; 1] = [0xc0_u8];
-const NULL_JSON: &str = "null";
+const NULL_MESSAGE_PACK: &[u8] = &[0xc0];
+const NULL_JSON: &[u8] = b"null";
 
-/// Report a deserialization error on the attribute where it occured
-fn report(diags: &mut Diagnostics, path: &serde_path_to_error::Path, error: &dyn Display) {
+/// No data is the same as a null value
+fn or_null<'a>(data: &'a [u8], null: &'a [u8]) -> &'a [u8] {
+    if data.is_empty() { null } else { data }
+}
+
+/// Decode a value, and report the error on the attribute where it occurs
+fn decode<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    diags: &mut Diagnostics,
+    deserializer: D,
+) -> Option<T> {
+    let error = match serde_path_to_error::deserialize(deserializer) {
+        Ok(value) => return Some(value),
+        Err(error) => error,
+    };
     let mut attribute = AttributePath::root();
-    for segment in path {
+    for segment in error.path() {
         match segment {
             Segment::Seq { index } => attribute.add_index(*index as i64),
             // Struct fields and map keys cannot be distinguished
@@ -45,20 +55,22 @@ fn report(diags: &mut Diagnostics, path: &serde_path_to_error::Path, error: &dyn
             Segment::Enum { .. } | Segment::Unknown => break,
         };
     }
+    let summary = error.inner().to_string();
     if attribute.steps.is_empty() {
-        diags.root_error_short(error.to_string());
+        diags.root_error_short(summary);
     } else {
         let detail = format!("Could not decode `{attribute}`");
-        diags.error(error.to_string(), detail, attribute);
+        diags.error(summary, detail, attribute);
     }
+    None
 }
 
 impl RawValue {
     /// Check if the encoded value is null
     pub fn is_null(&self) -> bool {
         match self {
-            RawValue::MessagePack(mp) => mp.is_empty() || mp.as_slice() == NULL_MESSAGE_PACK,
-            RawValue::Json(json) => json.is_empty() || json.as_slice() == NULL_JSON.as_bytes(),
+            RawValue::MessagePack(mp) => mp.is_empty() || mp == NULL_MESSAGE_PACK,
+            RawValue::Json(json) => json.is_empty() || json == NULL_JSON,
         }
     }
 
@@ -77,35 +89,21 @@ impl RawValue {
     {
         match self {
             Self::MessagePack(mp) => {
-                let slice = if mp.is_empty() {
-                    &NULL_MESSAGE_PACK
-                } else {
-                    mp.as_slice()
-                };
+                let data = or_null(mp, NULL_MESSAGE_PACK);
                 // Terraform uses the same representation as in JSON
                 let mut deserializer =
-                    rmp_serde::Deserializer::from_read_ref(slice).with_human_readable();
-                serde_path_to_error::deserialize(&mut deserializer)
-                    .map_err(|err| report(diags, err.path(), err.inner()))
-                    .ok()
+                    rmp_serde::Deserializer::from_read_ref(data).with_human_readable();
+                decode(diags, &mut deserializer)
             }
             Self::Json(json) => {
-                let slice = if json.is_empty() {
-                    NULL_JSON.as_bytes()
-                } else {
-                    json.as_slice()
-                };
-                let mut deserializer = serde_json::Deserializer::from_slice(slice);
-                let value = serde_path_to_error::deserialize(&mut deserializer)
-                    .map_err(|err| report(diags, err.path(), err.inner()))
+                let mut deserializer =
+                    serde_json::Deserializer::from_slice(or_null(json, NULL_JSON));
+                let value = decode(diags, &mut deserializer)?;
+                deserializer
+                    .end()
+                    .map_err(|err| diags.root_error_short(err.to_string()))
                     .ok()?;
-                match deserializer.end() {
-                    Ok(()) => Some(value),
-                    Err(err) => {
-                        diags.root_error_short(err.to_string());
-                        None
-                    }
-                }
+                Some(value)
             }
         }
     }
@@ -124,15 +122,8 @@ impl RawValue {
     where
         T: Deserialize<'a>,
     {
-        let slice = if data.is_empty() {
-            &NULL_MESSAGE_PACK
-        } else {
-            data
-        };
-        let mut deserializer = rmp_serde::Deserializer::from_read_ref(slice);
-        serde_path_to_error::deserialize(&mut deserializer)
-            .map_err(|err| report(diags, err.path(), err.inner()))
-            .ok()
+        let data = or_null(data, NULL_MESSAGE_PACK);
+        decode(diags, &mut rmp_serde::Deserializer::from_read_ref(data))
     }
 
     /// Serialize a private state into a Message Pack encoded [`Vec<u8>`]
@@ -153,13 +144,9 @@ impl RawValue {
     where
         T: Serialize,
     {
-        match rmp_serde::to_vec_named(value) {
-            Ok(value) => Some(value),
-            Err(err) => {
-                diags.root_error_short(err.to_string());
-                None
-            }
-        }
+        rmp_serde::to_vec_named(value)
+            .map_err(|err| diags.root_error_short(err.to_string()))
+            .ok()
     }
 
     /// Serialize `value` into a [`RawValue`]
@@ -181,13 +168,11 @@ impl RawValue {
         let mut serializer = rmp_serde::Serializer::new(&mut data)
             .with_struct_map()
             .with_human_readable();
-        match value.serialize(&mut serializer) {
-            Ok(()) => Some(Self::MessagePack(data)),
-            Err(err) => {
-                diags.root_error_short(err.to_string());
-                None
-            }
-        }
+        value
+            .serialize(&mut serializer)
+            .map_err(|err| diags.root_error_short(err.to_string()))
+            .ok()?;
+        Some(Self::MessagePack(data))
     }
 }
 

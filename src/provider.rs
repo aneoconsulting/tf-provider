@@ -20,9 +20,9 @@ use std::collections::HashMap;
 
 use crate::data_source::DynamicDataSource;
 use crate::diagnostics::Diagnostics;
+use crate::encoding::raw::RawValue;
 use crate::ephemeral_resource::DynamicEphemeralResource;
 use crate::function::DynamicFunction;
-use crate::raw::RawValue;
 use crate::resource::DynamicResource;
 use crate::schema::Schema;
 

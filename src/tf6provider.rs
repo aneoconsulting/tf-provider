@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use crate::attribute_path::AttributePathStep;
 use crate::diagnostics::Diagnostics;
-use crate::raw::RawValue;
+use crate::encoding::raw::RawValue;
 use crate::resource::MovedResource;
 use crate::server::Server;
 use crate::tfplugin6 as tf;

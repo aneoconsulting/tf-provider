@@ -20,6 +20,8 @@
 //! The aliases [`ValueString`], [`ValueNumber`], [`ValueBool`], [`ValueList`], [`ValueSet`], and [`ValueMap`]
 //! cover the usual types of attributes, and [`ValueAny`] stores values whose type is not known in advance.
 
+mod de;
+
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -112,7 +114,6 @@ pub type ValueMap<'a, T> = Value<BTreeMap<Cow<'a, str>, T>>;
 
 /// Serde codec to encode a nullable as a vec that has either zero or one element
 pub mod serde_as_vec {
-    use anyhow::anyhow;
     use serde::{Deserialize, Serialize, de::Error, ser::SerializeSeq};
 
     use super::Value;
@@ -150,15 +151,12 @@ pub mod serde_as_vec {
             Value::Unknown => return Ok(Value::Unknown),
         };
         let mut iter = vec.into_iter();
-        if let Some(value) = iter.next() {
-            if iter.next().is_none() {
-                Ok(value)
-            } else {
-                Err(anyhow!("Try to store multiple elements in a single Value"))
-                    .map_err(D::Error::custom)
-            }
-        } else {
-            Ok(Value::Null)
+        match (iter.next(), iter.next()) {
+            (None, _) => Ok(Value::Null),
+            (Some(value), None) => Ok(value),
+            _ => Err(D::Error::custom(
+                "Try to store multiple elements in a single Value",
+            )),
         }
     }
 }
