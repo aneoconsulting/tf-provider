@@ -27,7 +27,7 @@ use super::{ValueLike, sealed::is_optional_block};
 use crate::value::{Value, de::unknown, serde_as_vec};
 
 pub use super::{
-    sealed::{AsBlock, accepts_blocks, accepts_unknown, default_constraint},
+    sealed::{AsBlock, default_constraint},
     shape::describe,
 };
 pub use serde;

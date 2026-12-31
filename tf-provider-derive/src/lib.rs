@@ -142,30 +142,15 @@ impl FieldOptions {
         .map_err(|message| Error::new(field.span(), message))
     }
 
-    /// Check that the type `ty` of the field can hold all the values that Terraform can send
-    fn check_values(&self, ty: &TokenStream) -> TokenStream {
-        let check = |condition, message| quote_spanned!(ty.span()=> assert!(#condition, #message););
-        let mut checks = TokenStream::new();
-        if self.block {
-            checks.extend(check(
-                quote!(::tf_provider::__private::accepts_blocks::<#ty>()),
-                "the blocks can be unknown: wrap the type in a `Value`",
-            ));
-        } else if self.attr_type.is_none() {
-            if self.optional || self.computed || self.write_only {
-                checks.extend(check(
-                    quote!(<#ty as ::tf_provider::schema::ValueLike>::NULLABLE),
-                    "an optional, computed, or write-only attribute can be null: wrap the type in a `Value`",
-                ));
-            }
-            if !(self.required || self.optional || self.computed) {
-                checks.extend(check(
-                    quote!(::tf_provider::__private::accepts_unknown::<#ty>()),
-                    "the attribute and its elements can be unknown: wrap them in a `Value` or a `MaybeUnknown`, or specify the constraint",
-                ));
-            }
+    /// Check that the type `ty` of the field can be null if the attribute can
+    fn check_null(&self, ty: &TokenStream) -> TokenStream {
+        if self.attr_type.is_some() || !(self.optional || self.computed || self.write_only) {
+            return TokenStream::new();
         }
-        checks
+        let message = "an optional, computed, or write-only attribute can be null: wrap the type in a `Value`";
+        quote_spanned! {ty.span()=>
+            assert!(<#ty as ::tf_provider::schema::ValueLike>::NULLABLE, #message);
+        }
     }
 
     /// Is there an option that only makes sense for an attribute
@@ -274,10 +259,10 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             // The errors are attached to the field
             let span = ty.span().resolved_at(Span::call_site());
             if is_generic {
-                generic_checks.push(opts.check_values(&quote!(#ty)));
+                generic_checks.push(opts.check_null(&quote!(#ty)));
             } else {
                 checks.extend(immediate_check(&input.generics, ty, |ty| {
-                    opts.check_values(ty)
+                    opts.check_null(ty)
                 }));
             }
             if opts.block {
@@ -527,7 +512,6 @@ fn expand_tuple(
         quote! {
             type Type = #like::Type;
             const NULLABLE: bool = #like::NULLABLE;
-            const UNKNOWN: bool = #like::UNKNOWN;
 
             fn residual(&self) -> ::std::option::Option<
                 ::tf_provider::value::Value<::std::convert::Infallible>

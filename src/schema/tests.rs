@@ -243,23 +243,6 @@ fn borrowed() {
 }
 
 #[test]
-fn accepts_unknown() {
-    use super::private::accepts_unknown;
-
-    assert!(!accepts_unknown::<i64>());
-    assert!(accepts_unknown::<Value<i64>>());
-    assert!(!accepts_unknown::<Vec<Value<i64>>>());
-    assert!(!accepts_unknown::<Value<Vec<i64>>>());
-    assert!(accepts_unknown::<Value<Vec<Value<i64>>>>());
-    assert!(accepts_unknown::<Box<Value<Vec<MaybeUnknown<i64>>>>>());
-    assert!(!accepts_unknown::<Value<Vec<Value<Vec<i64>>>>>());
-    assert!(accepts_unknown::<Value<Vec<Value<Vec<Value<i64>>>>>>());
-    assert!(accepts_unknown::<Value<(Value<i64>, MaybeUnknown<String>)>>());
-    assert!(!accepts_unknown::<Value<(Value<i64>, String)>>());
-    assert!(!accepts_unknown::<Value<Vec<Value<(Value<Vec<i64>>,)>>>>());
-}
-
-#[test]
 fn default_constraint() {
     #[derive(Debug, PartialEq, Schema)]
     struct Defaults<'a> {
@@ -269,6 +252,7 @@ fn default_constraint() {
         optional_list: ValueList<ValueAny>,
         #[tf(write_only)]
         optional_secret: Value<String>,
+        optional_plain: Option<Vec<i64>>,
         required: MaybeUnknown<String>,
         required_nested: MaybeUnknown<Port>,
         required_map: MaybeUnknown<BTreeMap<String, MaybeUnknown<i64>>>,
@@ -276,8 +260,8 @@ fn default_constraint() {
         required_secret: Value<String>,
         #[tf(required)]
         required_value: Value<String>,
-        #[tf(required)]
         required_plain: String,
+        required_plain_list: Vec<i64>,
         #[tf(computed)]
         computed: ValueMap<'a, String>,
     }
@@ -385,6 +369,45 @@ fn optional_block() {
             .to_string(),
         "Try to store multiple elements in a single Value"
     );
+}
+
+/// The types that cannot be unknown can be used, as long as Terraform sends no unknown value
+#[test]
+fn plain_blocks() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Leaf {
+        name: String,
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    struct Plain {
+        #[tf(block)]
+        list: Vec<Leaf>,
+        #[tf(block)]
+        optional: Option<Leaf>,
+    }
+    let blocks = Schema::of::<Plain>().block.blocks;
+    assert!(matches!(blocks["optional"], NestedBlock::Optional(_)));
+    assert!(matches!(blocks["list"], NestedBlock::List(_)));
+
+    let leaf = || Leaf { name: "a".into() };
+    for (state, json) in [
+        (
+            Plain {
+                optional: Some(leaf()),
+                list: vec![leaf()],
+            },
+            json!({"optional": [{"name": "a"}], "list": [{"name": "a"}]}),
+        ),
+        (
+            Plain {
+                optional: None,
+                list: vec![],
+            },
+            json!({"optional": [], "list": []}),
+        ),
+    ] {
+        round_trip(state, &rmp_serde::to_vec(&json).unwrap());
+    }
 }
 
 #[test]
@@ -922,7 +945,6 @@ invalid_struct! {
     duplicate_name: "the field `a` is declared twice", Value<Even>, Value<Leaf>, "a";
     bad_name: "the name `Bad-Name` can only have", Value<Even>, Value<Leaf>, "Bad-Name";
     null_attribute: "the attribute `a` can be null", MaybeUnknown<Even>, Value<Leaf>, "b";
-    unknown_blocks: "the blocks `b` can be unknown", Value<Even>, Vec<Leaf>, "b";
 }
 
 /// A public structure can have a field whose type is private

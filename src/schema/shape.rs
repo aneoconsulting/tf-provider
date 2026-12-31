@@ -29,7 +29,6 @@ use super::{
 pub struct Element {
     shape: Shape,
     nullable: bool,
-    unknown: bool,
     description: fn() -> Description,
 }
 
@@ -40,7 +39,6 @@ impl<T: ValueLike + ?Sized> Of<T> {
     pub(super) const ELEMENT: Element = Element {
         shape: T::Type::SHAPE,
         nullable: T::NULLABLE,
-        unknown: T::UNKNOWN,
         description: T::description,
     };
 }
@@ -94,36 +92,6 @@ impl Element {
     /// would be planned as present, and the plan would be inconsistent if it is absent in the end.
     pub(super) const fn is_optional_block(&self) -> bool {
         self.nullable && matches!(self.shape, Shape::Structure(_))
-    }
-
-    /// Can the type hold all the blocks that Terraform can send
-    ///
-    /// Only a block that is always present cannot be unknown.
-    pub(super) const fn accepts_blocks(&self) -> bool {
-        self.unknown || (!self.nullable && matches!(self.shape, Shape::Structure(_)))
-    }
-
-    /// Can the value be unknown, as well as everything inside
-    ///
-    /// Terraform can send a known collection that has unknown elements: `[80, other_resource.x.port]`.
-    pub(super) const fn accepts_unknown(&self) -> bool {
-        self.unknown
-            && match self.shape {
-                Shape::List(ty) | Shape::Set(ty) | Shape::Map(ty) => ty.accepts_unknown(),
-                Shape::Tuple(types) => {
-                    let mut index = 0;
-                    while index < types.len() && types[index].accepts_unknown() {
-                        index += 1;
-                    }
-                    index == types.len()
-                }
-                // The structures check their own fields
-                Shape::Text
-                | Shape::Number
-                | Shape::Bool
-                | Shape::Dynamic
-                | Shape::Structure(_) => true,
-            }
     }
 
     fn nested_block(&self, description: Description, parents: &mut Parents) -> NestedBlock {

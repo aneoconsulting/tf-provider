@@ -145,16 +145,6 @@ pub(super) const fn is_optional_block<T: ValueLike<Type: AsBlock>>() -> bool {
     Of::<T>::ELEMENT.is_optional_block()
 }
 
-/// See `Element::accepts_unknown`
-pub const fn accepts_unknown<T: AttributeLike>() -> bool {
-    Of::<T>::ELEMENT.accepts_unknown()
-}
-
-/// See `Element::accepts_blocks`
-pub const fn accepts_blocks<T: ValueLike<Type: AsBlock>>() -> bool {
-    Of::<T>::ELEMENT.accepts_blocks()
-}
-
 /// Constraint of an attribute that has no explicit one
 pub const fn default_constraint<T: ValueLike>() -> AttributeConstraint {
     if T::NULLABLE {

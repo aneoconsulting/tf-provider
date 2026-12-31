@@ -184,11 +184,6 @@ impl<S> FieldVisitor<'_, S> {
     where
         S: ValueLike<Type = StructWithBlocks<S>>,
     {
-        assert!(
-            Of::<T>::ELEMENT.accepts_blocks(),
-            "the blocks `{}` can be unknown, but not their type",
-            info.name
-        );
         self.field::<T>(info.name, info.description, None, &|value, diags, path| {
             get(value).validate(diags, path);
         })

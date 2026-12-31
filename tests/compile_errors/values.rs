@@ -1,11 +1,6 @@
-//! Types that cannot hold all the values that Terraform can send
+//! Types that contradict the options of the field
 
-use tf_provider::{schema::Schema, value::*};
-
-#[derive(Schema)]
-struct Port {
-    number: Value<u16>,
-}
+use tf_provider::schema::Schema;
 
 #[derive(Schema)]
 struct NeverNull {
@@ -14,19 +9,9 @@ struct NeverNull {
 }
 
 #[derive(Schema)]
-struct NeverUnknown {
-    field: Option<String>,
-}
-
-#[derive(Schema)]
-struct ElementNeverUnknown {
-    field: Value<Vec<i64>>,
-}
-
-#[derive(Schema)]
-struct BlockNeverUnknown {
-    #[tf(block)]
-    field: Option<Port>,
+struct ComputedNeverNull {
+    #[tf(computed)]
+    field: Vec<i64>,
 }
 
 fn main() {}

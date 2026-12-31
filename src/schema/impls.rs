@@ -62,7 +62,6 @@ impl StructType for StructEmpty {
 impl ValueLike for ValueAny {
     type Type = Dynamic;
     const NULLABLE: bool = true;
-    const UNKNOWN: bool = true;
 
     fn residual(&self) -> Option<Value<Infallible>> {
         match self {
@@ -78,7 +77,6 @@ macro_rules! schema_pointer {
         $(impl<T: ValueLike + $($generics)*> ValueLike for $ty {
             type Type = T::Type;
             const NULLABLE: bool = T::NULLABLE;
-            const UNKNOWN: bool = T::UNKNOWN;
 
             fn description() -> Description {
                 T::description()
@@ -102,11 +100,10 @@ schema_pointer!(
 );
 
 macro_rules! schema_wrapper {
-    ($($ty:ident: $nullable:expr, $unknown:expr, $value:path, { $($none:path => $residual:expr),* };)*) => {
+    ($($ty:ident: $nullable:expr, $value:path, { $($none:path => $residual:expr),* };)*) => {
         $(impl<T: ValueLike> ValueLike for $ty<T> {
             type Type = T::Type;
             const NULLABLE: bool = $nullable;
-            const UNKNOWN: bool = $unknown;
 
             fn description() -> Description {
                 T::description()
@@ -129,9 +126,9 @@ macro_rules! schema_wrapper {
 }
 
 schema_wrapper! {
-    Value: true, true, Value::Value, { Value::Null => Value::Null, Value::Unknown => Value::Unknown };
-    MaybeUnknown: false, true, MaybeUnknown::Value, { MaybeUnknown::Unknown => Value::Unknown };
-    Option: true, false, Some, { None => Value::Null };
+    Value: true, Value::Value, { Value::Null => Value::Null, Value::Unknown => Value::Unknown };
+    MaybeUnknown: false, MaybeUnknown::Value, { MaybeUnknown::Unknown => Value::Unknown };
+    Option: true, Some, { None => Value::Null };
 }
 
 macro_rules! schema_collection {

@@ -1,23 +1,11 @@
 error[E0080]: evaluation of constant value failed
-  --> tests/compile_errors/values.rs:13:12
-   |
-13 |     field: String,
-   |            ^^^^^^ evaluation panicked: an optional, computed, or write-only attribute can be null: wrap the type in a `Value`
+ --> tests/compile_errors/values.rs:8:12
+  |
+8 |     field: String,
+  |            ^^^^^^ evaluation panicked: an optional, computed, or write-only attribute can be null: wrap the type in a `Value`
 
 error[E0080]: evaluation of constant value failed
-  --> tests/compile_errors/values.rs:18:12
+  --> tests/compile_errors/values.rs:14:12
    |
-18 |     field: Option<String>,
-   |            ^^^^^^ evaluation panicked: the attribute and its elements can be unknown: wrap them in a `Value` or a `MaybeUnknown`, or specify the constraint
-
-error[E0080]: evaluation of constant value failed
-  --> tests/compile_errors/values.rs:23:12
-   |
-23 |     field: Value<Vec<i64>>,
-   |            ^^^^^ evaluation panicked: the attribute and its elements can be unknown: wrap them in a `Value` or a `MaybeUnknown`, or specify the constraint
-
-error[E0080]: evaluation of constant value failed
-  --> tests/compile_errors/values.rs:29:12
-   |
-29 |     field: Option<Port>,
-   |            ^^^^^^ evaluation panicked: the blocks can be unknown: wrap the type in a `Value`
+14 |     field: Vec<i64>,
+   |            ^^^ evaluation panicked: an optional, computed, or write-only attribute can be null: wrap the type in a `Value`

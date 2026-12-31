@@ -53,10 +53,14 @@ use crate::{AttributePath, Diagnostics, value::Value};
 ///
 /// | Type              | Null | Unknown | Default constraint | As a block   |
 /// |-------------------|------|---------|--------------------|--------------|
-/// | `T`               | no   | no      | must be explicit   | exactly once |
+/// | `T`               | no   | no      | required           | exactly once |
 /// | `MaybeUnknown<T>` | no   | yes     | required           | exactly once |
 /// | `Value<T>`        | yes  | yes     | optional           | at most once |
-/// | `Option<T>`       | yes  | no      | must be explicit   | not possible |
+/// | `Option<T>`       | yes  | no      | optional           | at most once |
+///
+/// A value is unknown during the plan if it refers to a resource that is not created yet, even if it is required.
+/// Decoding then fails if the type cannot be unknown. This is also true for the elements of a collection:
+/// `[80, other_resource.x.port]` needs a `Value<Vec<Value<u16>>>`.
 ///
 /// A block whose type is a collection, like `Value<Vec<T>>`, can appear any number of times.
 #[diagnostic::on_unimplemented(
@@ -71,9 +75,6 @@ pub trait ValueLike {
 
     /// Can the value be null
     const NULLABLE: bool = false;
-
-    /// Can the value be unknown
-    const UNKNOWN: bool = false;
 
     /// Description of the attributes and blocks of this type that have none
     fn description() -> Description {
