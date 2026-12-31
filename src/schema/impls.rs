@@ -28,7 +28,7 @@ use serde::Serialize;
 
 use super::{
     AttributeLike, Description, ValueLike,
-    types::{Dynamic, FieldVisitor, List, Map, Number, Set, Struct, StructType},
+    types::{Bool, Dynamic, FieldVisitor, List, Map, Number, Set, Struct, StructType},
 };
 use crate::{
     AttributePath, Diagnostics,
@@ -48,7 +48,7 @@ schema_type! {
     String: String, str, char, PathBuf;
     String: IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6;
     Number: i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64;
-    bool: bool;
+    Bool: bool;
 }
 
 impl ValueLike for StructEmpty {

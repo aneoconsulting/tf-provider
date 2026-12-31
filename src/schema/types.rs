@@ -14,10 +14,46 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Terraform types, see [`ValueLike::Type`]
+//! Terraform types, to describe the Rust types that the library does not know
 //!
-//! Some of them are the usual Rust types. The other ones only exist at compile time: they are never constructed.
-//! The library uses them to compute the schema, and to know if a value can be used as an attribute or as a block.
+//! There is nothing to do for the usual types, like `String`, `u16`, or `Vec<T>`,
+//! nor for the structures that derive [`Schema`](derive@crate::schema::Schema).
+//! For the other ones, choose the Terraform type that matches the way they are serialized:
+//!
+//! ```
+//! use serde::{Deserialize, Serialize};
+//! use tf_provider::schema::{Schema, ValueLike, types};
+//!
+//! /// Type of your crate: implement `ValueLike`
+//! #[derive(Serialize, Deserialize)]
+//! struct Hostname(String);
+//!
+//! impl ValueLike for Hostname {
+//!     type Type = types::String;
+//! }
+//!
+//! #[derive(Schema)]
+//! struct Server {
+//!     host: Hostname,
+//!     /// Type of another crate: use the option `type`
+//!     #[tf(optional, type = types::Map<types::String>)]
+//!     labels: serde_json::Value,
+//! }
+//! ```
+//!
+//! | In Terraform     | In this module                         | Usual Rust types               |
+//! |------------------|----------------------------------------|--------------------------------|
+//! | `string`         | [`String`]                             | `String`, `&str`, `IpAddr`     |
+//! | `number`         | [`Number`]                             | `i64`, `u16`, `f64`            |
+//! | `bool`           | [`Bool`]                               | `bool`                         |
+//! | `list(T)`        | [`List<T>`](List)                      | `Vec<T>`                       |
+//! | `set(T)`         | [`Set<T>`](Set)                        | `HashSet<T>`, `BTreeSet<T>`    |
+//! | `map(T)`         | [`Map<T>`](Map)                        | `HashMap<String, T>`           |
+//! | `tuple([A, B])`  | [`Tuple<(A, B)>`](Tuple)               | `(A, B)`                       |
+//! | `object({ .. })` | [`Struct<T>`](Struct), [`Object<T>`](Object) | structure that derives `Schema` |
+//! | `dynamic`        | [`Dynamic`]                            | none                           |
+//!
+//! `T` is either a type of this module, or a Rust type: `List<Number>` and `List<u16>` are the same for Terraform.
 
 use std::marker::PhantomData;
 
@@ -28,16 +64,20 @@ use super::{
 };
 use crate::{AttributePath, Diagnostics};
 
-/// String, which is the one of Rust
+/// `string` of Terraform
+///
+/// This is the usual [`String`](std::string::String) under another name: both can be used.
 pub type String = std::string::String;
 
-/// Number (int or float)
+/// `number` of Terraform: an integer, or a floating-point number
 pub struct Number;
 
-/// Boolean, which is the one of Rust
+/// `bool` of Terraform
+///
+/// This is the usual [`bool`] under another name: both can be used.
 pub type Bool = bool;
 
-/// Value whose type is only known at runtime
+/// `dynamic` of Terraform: a value of any type, that is only known at runtime
 pub struct Dynamic;
 
 /// Structure `T` that only has attributes: it can be used as an attribute, or as a block
@@ -51,16 +91,19 @@ pub struct StructWithBlocks<T>(PhantomData<T>);
 /// Unlike [`Struct`], Terraform knows nothing else about them, like their constraints or their descriptions.
 pub struct Object<T>(PhantomData<T>);
 
-/// Ordered `T`
+/// `list(T)` of Terraform: ordered elements of the same type
 pub struct List<T>(PhantomData<T>);
 
-/// Unordered, and unique `T`
+/// `set(T)` of Terraform: unique elements of the same type, without order
 pub struct Set<T>(PhantomData<T>);
 
-/// Named `T`
+/// `map(T)` of Terraform: elements of the same type, identified by a string
 pub struct Map<T>(PhantomData<T>);
 
-/// Ordered values of different types, which is the tuple of Rust: `Tuple<(String, Number)>` is `(String, Number)`
+/// `tuple([A, B])` of Terraform: a fixed number of elements, each one having its own type
+///
+/// The types are given as a tuple of Rust: `Tuple<(String, Number)>`, or `Tuple<(String,)>` if there is only one.
+/// This is the usual tuple under another name: `(String, Number)` can be used directly.
 pub type Tuple<T> = <T as IsTuple>::Tuple;
 
 /// Structure that has attributes, and nested blocks

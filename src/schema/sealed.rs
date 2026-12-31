@@ -19,7 +19,7 @@
 use super::{
     AttributeConstraint, AttributeLike, BlockLike, ValueLike,
     shape::{Of, Shape, Structure},
-    types::{Dynamic, List, Map, Number, Object, Set, Struct, StructType, StructWithBlocks},
+    types::{Bool, Dynamic, List, Map, Number, Object, Set, Struct, StructType, StructWithBlocks},
 };
 use crate::utils::tuple_sizes;
 
@@ -100,11 +100,11 @@ terraform_type! {
     [T: StructType] Object<T> => Shape::Structure(Structure::new::<T>(true));
 }
 
-// Rust types that are their own Terraform type
+// Aliases of Rust types
 impl Type for String {
     const SHAPE: Shape = Shape::Text;
 }
-impl Type for bool {
+impl Type for Bool {
     const SHAPE: Shape = Shape::Bool;
 }
 
@@ -126,7 +126,7 @@ tuple_sizes!(tuple_type);
 
 impl AsAttribute for String {}
 impl AsAttribute for Number {}
-impl AsAttribute for bool {}
+impl AsAttribute for Bool {}
 impl AsAttribute for Dynamic {}
 impl<T: AttributeLike> AsAttribute for List<T> {}
 impl<T: AttributeLike> AsAttribute for Set<T> {}
