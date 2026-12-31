@@ -19,7 +19,8 @@
 use std::{any::type_name, borrow::Cow, marker::PhantomData, ptr};
 
 use super::{
-    Attribute, AttributeConstraint, AttributeType, Block, Description, NestedBlock, ValueLike,
+    Attribute, AttributeConstraint, AttributeType, Block, Description, FunctionSchema, NestedBlock,
+    Parameter, Type as FunctionType, ValueLike,
     sealed::Type,
     types::{AttributeInfo, FieldVisitor, StructType},
 };
@@ -29,6 +30,7 @@ use super::{
 pub struct Element {
     pub(super) shape: Shape,
     nullable: bool,
+    unknown: bool,
     description: fn() -> Description,
 }
 
@@ -39,6 +41,7 @@ impl<T: ValueLike + ?Sized> Of<T> {
     pub(super) const ELEMENT: Element = Element {
         shape: T::Type::SHAPE,
         nullable: T::NULLABLE,
+        unknown: T::UNKNOWN,
         description: T::description,
     };
 }
@@ -106,6 +109,113 @@ impl Element {
             shape => (NestedBlock::Single, shape),
         };
         nesting(content.block(description, parents))
+    }
+}
+
+/// Schema of a function
+impl Element {
+    /// Can the value be unknown, along with everything inside
+    ///
+    /// Terraform does not make the difference: if one of them cannot be unknown,
+    /// the function must not be called, instead of failing.
+    fn accepts_unknown(&self, checked: &mut Vec<Structure>) -> bool {
+        self.unknown
+            && match &self.shape {
+                Shape::String | Shape::Number | Shape::Bool | Shape::Untyped => true,
+                Shape::Dynamic(ty) | Shape::List(ty) | Shape::Set(ty) | Shape::Map(ty) => {
+                    ty.accepts_unknown(checked)
+                }
+                Shape::Tuple(types) => types.iter().all(|ty| ty.accepts_unknown(checked)),
+                Shape::Structure(structure) if checked.contains(structure) => true,
+                Shape::Structure(structure) => {
+                    checked.push(*structure);
+                    let mut accepted = true;
+                    (structure.fields)(&mut |field| {
+                        accepted = accepted && field.value.accepts_unknown(checked);
+                    });
+                    accepted
+                }
+            }
+    }
+
+    /// Terraform only knows the names and the types of the attributes inside
+    fn function_type(&self) -> FunctionType {
+        fn convert(ty: AttributeType) -> FunctionType {
+            let boxed = |ty: Box<AttributeType>| Box::new(convert(*ty));
+            match ty {
+                AttributeType::String => FunctionType::String,
+                AttributeType::Number => FunctionType::Number,
+                AttributeType::Bool => FunctionType::Bool,
+                AttributeType::Any => FunctionType::Any,
+                AttributeType::List(ty) => FunctionType::List(boxed(ty)),
+                AttributeType::Set(ty) => FunctionType::Set(boxed(ty)),
+                AttributeType::Map(ty) => FunctionType::Map(boxed(ty)),
+                AttributeType::Tuple(types) => {
+                    FunctionType::Tuple(types.into_iter().map(convert).collect())
+                }
+                AttributeType::Object(types) => {
+                    let types = types.into_iter().map(|(name, ty)| (name, convert(ty)));
+                    FunctionType::Object(types.collect())
+                }
+                AttributeType::AttributeSingle(_)
+                | AttributeType::AttributeList(_)
+                | AttributeType::AttributeSet(_)
+                | AttributeType::AttributeMap(_) => unreachable!("not a plain type"),
+            }
+        }
+        convert(self.shape.checked_plain_type(&mut Vec::new()))
+    }
+
+    fn parameter(&self, field: &Field) -> Parameter {
+        use AttributeConstraint::{Optional, Required};
+        let info = field.attribute.as_ref();
+        let constraint = info
+            .filter(|info| !info.sensitive && !info.deprecated)
+            .map(|info| &info.constraint);
+        let Some(constraint @ (Optional | Required)) = constraint else {
+            panic!(
+                "the argument `{}` can only be required, or optional if it can be null",
+                field.name
+            );
+        };
+        Parameter {
+            name: field.name.to_string(),
+            param_type: self.function_type(),
+            allow_null: matches!(constraint, Optional),
+            allow_unknown: self.accepts_unknown(&mut Vec::new()),
+            description: describe(field.description, self.description),
+        }
+    }
+
+    /// Schema of the function that has these arguments
+    pub(super) fn function(&self, variadic: bool, output: &Self) -> FunctionSchema {
+        let Shape::Structure(structure) = &self.shape else {
+            unreachable!("only the structures can be used as arguments");
+        };
+        let mut parameters = Vec::new();
+        let mut last = None;
+        (structure.fields)(&mut |field| {
+            parameters.push(field.value.parameter(field));
+            last = match &field.value.shape {
+                Shape::List(ty) if variadic => Some(Parameter {
+                    allow_null: ty.nullable,
+                    ..ty.parameter(field)
+                }),
+                _ => None,
+            };
+        });
+        if variadic {
+            parameters.pop();
+            assert!(last.is_some(), "the variadic argument must be a list");
+        }
+        FunctionSchema {
+            parameters,
+            variadic: last,
+            return_type: output.function_type(),
+            description: (self.description)(),
+            deprecated: structure.deprecated.then(String::new),
+            ..Default::default()
+        }
     }
 }
 
@@ -214,12 +324,15 @@ impl Shape {
             Self::Structure(Structure { object: false, .. }) => {
                 nesting(content.block("".into(), parents).attributes)
             }
-            _ => {
-                self.check_plain(&mut Vec::new());
-                self.plain_type(parents, true)
-                    .unwrap_or_else(|err| panic!("{err}"))
-            }
+            _ => self.checked_plain_type(parents),
         }
+    }
+
+    /// Type of a value when Terraform only knows the names and the types of the attributes inside
+    fn checked_plain_type(&self, parents: &mut Parents) -> AttributeType {
+        self.check_plain(&mut Vec::new());
+        self.plain_type(parents, true)
+            .unwrap_or_else(|err| panic!("{err}"))
     }
 
     /// Check that nothing is lost if Terraform only knows the names and the types of the attributes inside

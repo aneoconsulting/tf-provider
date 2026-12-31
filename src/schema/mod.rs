@@ -34,6 +34,9 @@ use serde::{Serialize, ser::SerializeMap};
 
 use crate::tfplugin6;
 
+use sealed::AsArguments;
+use shape::Of;
+
 pub use tf_provider_derive::Schema;
 pub use value_like::{AttributeLike, BlockLike, ValueLike};
 
@@ -575,6 +578,79 @@ impl Default for FunctionSchema {
             description: Description::plain(""),
             deprecated: Default::default(),
         }
+    }
+}
+
+impl FunctionSchema {
+    /// Schema of a function, deduced from its input and its output
+    ///
+    /// The input is a structure that derives [`Schema`](derive@Schema), and has no blocks.
+    /// Its fields are the arguments, in the same order. Its description is the one of the function.
+    /// The summary can be added afterwards:
+    ///
+    /// ```
+    /// use tf_provider::{Diagnostics, Function, schema::{FunctionSchema, Schema}};
+    ///
+    /// /// Join all the parts with a separator
+    /// #[derive(Schema)]
+    /// struct JoinArgs {
+    ///     /// Added between the parts
+    ///     separator: String,
+    ///     /// Parts to join
+    ///     #[tf(variadic)]
+    ///     parts: Vec<String>,
+    /// }
+    ///
+    /// struct Join;
+    ///
+    /// #[async_trait::async_trait]
+    /// impl Function for Join {
+    ///     type Input<'a> = JoinArgs;
+    ///     type Output<'a> = String;
+    ///
+    ///     fn schema(&self, _diags: &mut Diagnostics) -> Option<FunctionSchema> {
+    ///         Some(FunctionSchema {
+    ///             summary: "Join strings".into(),
+    ///             ..FunctionSchema::of::<Self::Input<'_>, Self::Output<'_>>()
+    ///         })
+    ///     }
+    ///
+    ///     async fn call<'a>(&self, _diags: &mut Diagnostics, args: JoinArgs) -> Option<String> {
+    ///         Some(args.parts.join(&args.separator))
+    ///     }
+    /// }
+    ///
+    /// let schema = Join.schema(&mut Diagnostics::default()).unwrap();
+    /// assert_eq!(schema.parameters[0].name, "separator");
+    /// assert_eq!(schema.variadic.unwrap().name, "parts");
+    /// ```
+    ///
+    /// The type of a field tells which values are accepted, like for the attributes:
+    ///
+    /// | Type              | Null    | Unknown                    |
+    /// |-------------------|---------|----------------------------|
+    /// | `T`               | refused | the function is not called |
+    /// | `MaybeUnknown<T>` | refused | accepted                   |
+    /// | `Value<T>`        | allowed | accepted                   |
+    /// | `Option<T>`       | allowed | the function is not called |
+    ///
+    /// If the function is not called, its result is unknown.
+    /// This is also the case if a value is unknown inside an argument, unless everything inside can be unknown:
+    /// `Value<Vec<Value<String>>>` accepts it, but not `Value<Vec<String>>`.
+    ///
+    /// The option `variadic` is for the last field, which is a [`Vec`] that contains all the remaining arguments.
+    ///
+    /// # Panics
+    ///
+    /// If an argument has an option that only makes sense for an attribute, like `computed` or `sensitive`.
+    pub fn of<I: ValueLike<Type: AsArguments>, O: AttributeLike>() -> Self {
+        const {
+            assert!(
+                !I::NULLABLE && !I::UNKNOWN,
+                "the arguments of a function are always present: use the structure without a wrapper"
+            );
+        }
+        Of::<I>::ELEMENT.function(I::Type::VARIADIC, &Of::<O>::ELEMENT)
     }
 }
 

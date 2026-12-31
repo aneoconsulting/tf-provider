@@ -23,7 +23,9 @@ use serde::{Deserializer, de::DeserializeSeed};
 use super::{
     AttributeConstraint, AttributeLike, BlockLike, ValueLike,
     shape::{Of, Shape, Structure},
-    types::{Bool, List, Map, Number, Object, Set, Struct, StructType, StructWithBlocks},
+    types::{
+        Arguments, Bool, List, Map, Number, Object, Set, Struct, StructType, StructWithBlocks,
+    },
 };
 use crate::{
     encoding::de::{Typed, decode},
@@ -80,6 +82,17 @@ pub trait AsStruct: Type {
     type Content;
 }
 
+/// Terraform type whose fields can be the arguments of a function
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be the arguments of a function",
+    note = "the arguments are the fields of a structure that derives `Schema`, and that has no blocks"
+)]
+#[expect(unnameable_types, reason = "sealed")]
+pub trait AsArguments: Type {
+    /// The last field contains all the remaining arguments
+    const VARIADIC: bool;
+}
+
 /// Tuple of Rust
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a tuple",
@@ -119,6 +132,7 @@ terraform_type! {
     [] Number => Shape::Number;
     [T: StructType] Struct<T> => Shape::Structure(Structure::new::<T>(false));
     [T: StructType] StructWithBlocks<T> => Shape::Structure(Structure::new::<T>(false));
+    [T: StructType] Arguments<T> => Shape::Structure(Structure::new::<T>(true));
     [T: StructType] Object<T> => Shape::Structure(Structure::new::<T>(true));
 }
 
@@ -214,6 +228,13 @@ macro_rules! tuple_type {
 
 tuple_sizes!(tuple_type);
 
+impl<T: StructType<Type: NoBlocks>> AsArguments for Struct<T> {
+    const VARIADIC: bool = false;
+}
+impl<T: StructType> AsArguments for Arguments<T> {
+    const VARIADIC: bool = true;
+}
+
 impl AsAttribute for String {}
 impl AsAttribute for Number {}
 impl AsAttribute for Bool {}
@@ -232,6 +253,9 @@ impl<T: StructType> AsStruct for StructWithBlocks<T> {
     type Content = T;
 }
 impl<T: StructType> AsStruct for Object<T> {
+    type Content = T;
+}
+impl<T: StructType> AsStruct for Arguments<T> {
     type Content = T;
 }
 

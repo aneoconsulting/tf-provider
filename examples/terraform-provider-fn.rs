@@ -17,17 +17,19 @@
 use anyhow::Result;
 use async_trait::async_trait;
 
-use serde::{Deserialize, Serialize};
-use tf_provider::schema::{Block, Description, FunctionSchema, Parameter, Schema, Type};
+use tf_provider::schema::{Block, Description, FunctionSchema, Schema};
 use tf_provider::value::ValueEmpty;
 use tf_provider::{Diagnostics, Function, Provider, map, serve};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Add;
 
-#[derive(Debug, Serialize, Deserialize)]
+/// Add two numbers together
+#[derive(Debug, Schema)]
 pub struct AddArgs {
+    /// First operand
     a: i32,
+    /// Second operand
     b: i32,
 }
 
@@ -38,24 +40,8 @@ impl Function for Add {
 
     fn schema(&self, _diags: &mut Diagnostics) -> Option<FunctionSchema> {
         Some(FunctionSchema {
-            parameters: vec![
-                Parameter {
-                    name: "a".into(),
-                    param_type: Type::Number,
-                    description: Description::plain("First operand"),
-                    ..Default::default()
-                },
-                Parameter {
-                    name: "b".into(),
-                    param_type: Type::Number,
-                    description: Description::plain("Second operand"),
-                    ..Default::default()
-                },
-            ],
-            return_type: Type::Number,
             summary: "add".into(),
-            description: Description::plain("Add two numbers together"),
-            ..Default::default()
+            ..FunctionSchema::of::<Self::Input<'_>, Self::Output<'_>>()
         })
     }
 

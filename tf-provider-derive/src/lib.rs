@@ -75,6 +75,8 @@ struct FieldOptions {
     /// Functions called with the whole field
     validate: Vec<Expr>,
     block: bool,
+    /// Contains all the remaining arguments of a function
+    variadic: bool,
 }
 
 impl StructOptions {
@@ -114,6 +116,7 @@ impl FieldOptions {
                     "deprecated" => options.deprecated = true,
                     "borrow" => options.borrow = true,
                     "block" => options.block = true,
+                    "variadic" => options.variadic = true,
                     "rename" => options.rename = Some(meta.value()?.parse()?),
                     "type" => options.attr_type = Some(meta.value()?.parse()?),
                     "description" => options.description = Some(meta.value()?.parse()?),
@@ -189,11 +192,31 @@ impl FieldOptions {
 
     /// Terraform knows nothing but the type of the members of a tuple
     fn check_member(&self, field: &Field) -> Result<()> {
-        if self.is_attribute() || self.block || self.rename.is_some() || self.description.is_some()
+        if self.is_attribute()
+            || self.block
+            || self.variadic
+            || self.rename.is_some()
+            || self.description.is_some()
         {
             return Err(Error::new(
                 field.span(),
                 "a field without a name only supports the options `borrow`, and `validate`",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_variadic(&self, field: &Field, is_last: bool) -> Result<()> {
+        if self.is_attribute() || self.block {
+            return Err(Error::new(
+                field.span(),
+                "a variadic argument only supports the options `borrow`, `rename`, `description`, and `validate`",
+            ));
+        }
+        if !is_last {
+            return Err(Error::new(
+                field.span(),
+                "only the last field can be variadic",
             ));
         }
         Ok(())
@@ -254,6 +277,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
     let mut idents = Vec::new();
     let mut fields = Vec::new();
     let mut terraform_type = quote!(Struct);
+    let mut has_blocks = false;
     let mut serialize = Vec::new();
     let mut decode = Vec::new();
     let mut borrowed = Vec::new();
@@ -264,8 +288,10 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
     let mut validate = Vec::new();
     let mut bounds: Vec<WherePredicate> = Vec::new();
     let mut types: Vec<&Type> = Vec::new();
+    let mut decoded_fields = Vec::new();
+    let mut arguments = quote!(ARGUMENTS);
 
-    for field in &data.fields {
+    for (index, field) in data.fields.iter().enumerate() {
         let mut parse = || {
             let opts = FieldOptions::parse(field)?;
             let ident = field.ident.as_ref().unwrap();
@@ -280,6 +306,11 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             let description = description(&opts.description, &field.attrs);
             let mut value;
             let decoded;
+            let var = format_ident!(
+                "__field{index}",
+                span = Span::mixed_site().located_at(ty.span())
+            );
+            let mut required = quote!(::tf_provider::__private::required(#var, #name)?);
             // The errors are attached to the field
             let span = ty.span().resolved_at(Span::call_site());
             let schema_type = opts.attr_type.as_ref().unwrap_or(ty);
@@ -290,7 +321,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     opts.check_type(ty)
                 }));
             }
-            if opts.block {
+            if opts.block && !opts.variadic {
                 opts.check_block(field)?;
                 value = quote_spanned!(span=> &::tf_provider::__private::BlockRef(&self.#ident));
                 decoded = quote_spanned!(span=> __map.next_value::<::tf_provider::__private::BlockOwned<#ty>>()?.0);
@@ -303,12 +334,26 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     __info
                 }};
                 terraform_type = quote!(StructWithBlocks);
+                has_blocks = true;
                 fields.push(quote_spanned! {span=>
                     let __visitor = __visitor.block(#info, |__value| &__value.#ident);
                 });
             } else {
                 value = quote!(&self.#ident);
                 decoded = match &opts.attr_type {
+                    _ if opts.variadic => {
+                        opts.check_variadic(field, index + 1 == data.fields.len())?;
+                        if has_blocks {
+                            return Err(Error::new(
+                                field.span(),
+                                "the arguments of a function cannot have blocks",
+                            ));
+                        }
+                        terraform_type = quote!(Arguments);
+                        arguments = quote!(VARIADIC);
+                        required = quote_spanned!(span=> #var.unwrap_or_default());
+                        quote_spanned!(span=> ::tf_provider::__private::append(#var.take(), &mut __map)?)
+                    }
                     Some(schema_type) => {
                         let nullable = opts.is_nullable();
                         // Only the trait is imported: the type of the field could have the name of the others
@@ -357,6 +402,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             find_lifetimes(quote!(#ty), opts.borrow, &mut borrowed);
             serialize.push(quote!(__state.serialize_field(#name, #value)?;));
             decode.push(decoded);
+            decoded_fields.push(required);
             idents.push(ident);
             names.push(name);
             Ok(())
@@ -456,13 +502,13 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                             }
                         }
                         ::std::result::Result::Ok(#ident {
-                            #(#idents: ::tf_provider::__private::required(#vars, #names)?,)*
+                            #(#idents: #decoded_fields,)*
                         })
                     }
                 }
                 __deserializer.deserialize_struct(
                     #ident_name,
-                    NAMES,
+                    &[::tf_provider::__private::#arguments, #(#names),*],
                     __Visitor(::std::marker::PhantomData),
                 )
         }

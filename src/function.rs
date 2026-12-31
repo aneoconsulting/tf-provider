@@ -15,10 +15,21 @@
 // limitations under the License.
 
 //! [`Function`] module
-use async_trait::async_trait;
-use serde::{Deserialize, Serialize, de, forward_to_deserialize_any};
+use std::slice;
 
-use crate::{Diagnostics, encoding::raw::RawValue, schema::FunctionSchema};
+use async_trait::async_trait;
+use serde::{
+    Deserialize, Serialize,
+    de::{self, value::BorrowedStrDeserializer},
+    forward_to_deserialize_any,
+};
+
+use crate::{
+    __private::{ARGUMENTS, VARIADIC},
+    Diagnostics,
+    encoding::raw::RawValue,
+    schema::FunctionSchema,
+};
 
 #[async_trait]
 /// Trait for implementing a function with automatic serialization/deserialization
@@ -28,6 +39,9 @@ pub trait Function: Send + Sync {
     /// Function Input
     ///
     /// The input will be automatically serialized/deserialized at the border of the request.
+    /// The arguments are the fields of a structure, or the elements of a tuple or a [`Vec`].
+    ///
+    /// The schema can be deduced from a structure that derives `Schema`, see [`FunctionSchema::of`].
     type Input<'a>: Deserialize<'a> + Send;
 
     /// Function Output
@@ -153,7 +167,7 @@ struct Decoder<'de> {
     index: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum DecoderError {
     /// The input type is not a list of arguments
     UnsupportedFormat,
@@ -188,6 +202,24 @@ impl<'de> de::Deserializer<'de> for &mut Decoder<'de> {
         visitor.visit_seq(self)
     }
 
+    fn deserialize_struct<V: de::Visitor<'de>>(
+        self,
+        _name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        let (names, variadic) = match fields {
+            [ARGUMENTS, names @ ..] => (names, None),
+            [VARIADIC, names @ .., last] => (names, Some(*last)),
+            _ => return visitor.visit_seq(self),
+        };
+        visitor.visit_map(Named {
+            decoder: self,
+            names: names.iter(),
+            variadic,
+        })
+    }
+
     fn deserialize_unit<V: de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_unit()
     }
@@ -210,7 +242,7 @@ impl<'de> de::Deserializer<'de> for &mut Decoder<'de> {
 
     forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option
-        seq tuple tuple_struct map struct enum identifier ignored_any
+        seq tuple tuple_struct map enum identifier ignored_any
     }
 }
 
@@ -245,9 +277,42 @@ impl<'de> de::SeqAccess<'de> for Decoder<'de> {
     }
 }
 
+/// Arguments with the names of the fields
+struct Named<'a, 'de> {
+    decoder: &'a mut Decoder<'de>,
+    names: slice::Iter<'static, &'static str>,
+    /// Name of all the remaining arguments
+    variadic: Option<&'static str>,
+}
+
+impl<'de> de::MapAccess<'de> for Named<'_, 'de> {
+    type Error = DecoderError;
+
+    fn next_key_seed<K: de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, Self::Error> {
+        if self.decoder.params.is_empty() {
+            return Ok(None);
+        }
+        let name = self.names.next().copied().or(self.variadic);
+        name.map(|name| seed.deserialize(BorrowedStrDeserializer::new(name)))
+            .transpose()
+    }
+
+    fn next_value_seed<T: de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: T,
+    ) -> Result<T::Value, Self::Error> {
+        let value = de::SeqAccess::next_element_seed(self.decoder, seed)?;
+        value.ok_or_else(|| de::Error::custom("missing argument"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schema::Schema;
 
     fn decode<'a, T: Deserialize<'a>>(params: &'a [RawValue]) -> (Result<T, DecoderError>, usize) {
         let mut decoder = Decoder { params, index: 0 };
@@ -326,5 +391,60 @@ mod tests {
         assert!(unsupported(decode::<i64>(&params).0.unwrap_err()));
         assert!(unsupported(decode::<Option<i64>>(&params).0.unwrap_err()));
         assert!(decode::<Vec<i64>>(&params).0.is_ok());
+    }
+
+    /// The structures that derive `Schema` receive the arguments by position
+    #[test]
+    fn derived_structures() {
+        #[derive(Schema, PartialEq, Debug)]
+        struct Two {
+            #[tf(rename = "first")]
+            a: i64,
+            b: Option<i64>,
+        }
+        #[derive(Schema, PartialEq, Debug)]
+        struct Rest<'a> {
+            a: i64,
+            #[tf(variadic)]
+            rest: Vec<Option<&'a str>>,
+        }
+        #[derive(Schema, PartialEq, Debug)]
+        struct Empty {}
+        /// The aliases of serde are not arguments
+        #[derive(Deserialize, PartialEq, Debug)]
+        struct Aliased {
+            #[serde(alias = "c")]
+            a: i64,
+            b: i64,
+        }
+
+        let args = |list: &[&str]| -> Vec<_> {
+            let list = list.iter();
+            list.map(|json| RawValue::Json((*json).into())).collect()
+        };
+        let one = args(&["1"]);
+        let two = args(&["1", "null"]);
+        let more = args(&["1", "null", "\"a\""]);
+
+        assert_eq!(decode(&two), (Ok(Two { a: 1, b: None }), 0));
+        assert_eq!(decode(&more), (Ok(Two { a: 1, b: None }), 1));
+        assert_eq!(decode(&[]), (Ok(Empty {}), 0));
+        assert_eq!(decode(&one), (Ok(Empty {}), 1));
+        assert_eq!(decode(&args(&["1", "2"])), (Ok(Aliased { a: 1, b: 2 }), 0));
+
+        let rest = |rest| (Ok(Rest { a: 1, rest }), 0);
+        assert_eq!(decode(&one), rest(vec![]));
+        assert_eq!(decode(&more), rest(vec![None, Some("a")]));
+
+        let missing = DecoderError::Custom("missing field `b`".into());
+        assert_eq!(decode::<Two>(&one).0, Err(missing));
+        let index = |error| match error {
+            DecoderError::Argument(index, _) => Some(index),
+            _ => None,
+        };
+        let error = decode::<Two>(&args(&["null", "1"])).0.unwrap_err();
+        assert_eq!(index(error), Some(0));
+        let error = decode::<Rest>(&args(&["1", "\"a\"", "2"])).0.unwrap_err();
+        assert_eq!(index(error), Some(2));
     }
 }

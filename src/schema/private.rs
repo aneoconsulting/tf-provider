@@ -20,11 +20,11 @@ use std::{fmt, marker::PhantomData};
 
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
-    de::{DeserializeSeed, Error, Visitor, value::UnitDeserializer},
+    de::{DeserializeSeed, Error, MapAccess, Visitor, value::UnitDeserializer},
 };
 
 use super::{
-    ValueLike,
+    AttributeLike, ValueLike,
     sealed::{Foreign, is_optional_block},
 };
 use crate::{
@@ -42,6 +42,25 @@ pub use serde;
 /// Error of a field that is missing
 pub fn required<T, E: Error>(value: Option<T>, name: &'static str) -> Result<T, E> {
     value.ok_or_else(|| E::missing_field(name))
+}
+
+/// Added before the names of the fields, for the functions to recognize a structure that derives `Schema`
+///
+/// The names from serde cannot be used: they include the aliases.
+pub const ARGUMENTS: &str = "$tf_provider::arguments";
+/// Same as [`ARGUMENTS`], for a structure whose last field contains all the remaining arguments
+///
+/// The name of this field is repeated for each of them.
+pub const VARIADIC: &str = "$tf_provider::variadic";
+
+/// Add an argument to the variadic field
+pub fn append<'de, T: AttributeLike + Deserialize<'de>, A: MapAccess<'de>>(
+    list: Option<Vec<T>>,
+    map: &mut A,
+) -> Result<Vec<T>, A::Error> {
+    let mut list = list.unwrap_or_default();
+    list.push(map.next_value::<AttributeOwned<T>>()?.0);
+    Ok(list)
 }
 
 /// Get the index of the field
