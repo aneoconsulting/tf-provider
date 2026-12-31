@@ -51,7 +51,7 @@
 //! | `map(T)`         | [`Map<T>`](Map)                        | `HashMap<String, T>`           |
 //! | `tuple([A, B])`  | [`Tuple<(A, B)>`](Tuple)               | `(A, B)`                       |
 //! | `object({ .. })` | [`Struct<T>`](Struct), [`Object<T>`](Object) | structure that derives `Schema` |
-//! | `dynamic`        | [`Dynamic`]                            | none                           |
+//! | `dynamic`        | [`Dynamic<T>`](Dynamic)                | `value::Dynamic<T>`            |
 //!
 //! `T` is either a type of this module, or a Rust type: `List<Number>` and `List<u16>` are the same for Terraform.
 //!
@@ -72,10 +72,13 @@ use crate::{AttributePath, Diagnostics};
 /// This is the usual [`String`](std::string::String) under another name: both can be used.
 pub type String = std::string::String;
 
-/// Value that is sent along with its type
+/// `dynamic` of Terraform: a value of any type, that is sent along with its type
 ///
-/// Only [`value::Dynamic`](crate::value::Dynamic), and the types that contain it, can have this type:
-/// nothing else sends the type of the value. This is why the option `type` of the derive macro refuses it.
+/// To have such an attribute, use [`value::Dynamic`](crate::value::Dynamic) as the type of the field.
+///
+/// Here, it is only useful to implement [`ValueLike`] for a type that contains a `value::Dynamic`.
+/// The option `type` of the derive macro refuses it: a type of another crate does not send the type of its value.
+///
 #[doc(inline)]
 pub use crate::value::Dynamic;
 
