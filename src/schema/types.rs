@@ -23,7 +23,7 @@ use std::marker::PhantomData;
 
 use super::{
     AttributeConstraint, AttributeLike, ValueLike,
-    sealed::{AsBlock, AsStruct},
+    sealed::{AsBlock, AsStruct, IsTuple},
     shape::{Field, Of},
 };
 use crate::{AttributePath, Diagnostics};
@@ -61,7 +61,7 @@ pub struct Set<T>(PhantomData<T>);
 pub struct Map<T>(PhantomData<T>);
 
 /// Ordered values of different types, which is the tuple of Rust: `Tuple<(String, Number)>` is `(String, Number)`
-pub type Tuple<T> = T;
+pub type Tuple<T> = <T as IsTuple>::Tuple;
 
 /// Structure that has attributes, and nested blocks
 ///

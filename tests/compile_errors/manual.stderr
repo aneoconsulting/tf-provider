@@ -51,6 +51,24 @@ note: required by a bound in `tf_provider::schema::ValueLike::Type`
    |     type Type: Type;
    |                ^^^^ required by this bound in `ValueLike::Type`
 
+error[E0277]: `std::string::String` is not a tuple
+  --> tests/compile_errors/manual.rs:60:17
+   |
+60 |     type Type = Tuple<String>;
+   |                 ^^^^^^^^^^^^^ the trait `schema::sealed::IsTuple` is not implemented for `std::string::String`
+   |
+   = note: the types must be in parentheses: `Tuple<(String, Number)>`, or `Tuple<(String,)>` if there is only one
+   = help: the following other types implement trait `schema::sealed::IsTuple`:
+             (A, B)
+             (A, B, C)
+             (A, B, C, D)
+             (A, B, C, D, E)
+             (A, B, C, D, E, F)
+             (A, B, C, D, E, F, G)
+             (A, B, C, D, E, F, G, H)
+             (A, B, C, D, E, F, G, H, I)
+           and $N others
+
 error[E0271]: type mismatch resolving `<UndeclaredBlocks as ValueLike>::Type == StructWithBlocks<UndeclaredBlocks>`
   --> tests/compile_errors/manual.rs:52:17
    |

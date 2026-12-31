@@ -59,6 +59,16 @@ pub trait AsStruct: Type {
     type Content;
 }
 
+/// Tuple of Rust
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a tuple",
+    note = "the types must be in parentheses: `Tuple<(String, Number)>`, or `Tuple<(String,)>` if there is only one"
+)]
+#[expect(unnameable_types, reason = "sealed")]
+pub trait IsTuple {
+    type Tuple;
+}
+
 /// Terraform type of a structure that has no nested blocks
 #[diagnostic::on_unimplemented(
     message = "the blocks of the structure would be lost",
@@ -100,6 +110,9 @@ impl Type for bool {
 
 macro_rules! tuple_type {
     ($($name:ident $index:tt)*) => {
+        impl<$($name),*> IsTuple for ($($name,)*) {
+            type Tuple = Self;
+        }
         #[diagnostic::do_not_recommend]
         impl<$($name: AttributeLike),*> Type for ($($name,)*) {
             const SHAPE: Shape = Shape::Tuple(&[$(&Of::<$name>::ELEMENT),*]);

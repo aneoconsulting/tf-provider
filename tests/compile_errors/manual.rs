@@ -3,7 +3,7 @@
 use tf_provider::{
     schema::{
         Schema, ValueLike,
-        types::{BlockInfo, FieldVisitor, Struct, StructType},
+        types::{BlockInfo, FieldVisitor, Struct, StructType, Tuple},
     },
     value::*,
 };
@@ -51,6 +51,13 @@ impl StructType for UndeclaredBlocks {
     fn fields(visitor: FieldVisitor<'_, Self>) {
         visitor.block(BlockInfo::new("port"), |value| &value.port);
     }
+}
+
+/// The parentheses are missing
+struct NotTuple(String);
+
+impl ValueLike for NotTuple {
+    type Type = Tuple<String>;
 }
 
 fn main() {}
