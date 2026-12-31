@@ -168,11 +168,13 @@ impl Element {
 
     fn parameter(&self, field: &Field) -> Parameter {
         use AttributeConstraint::{Optional, Required};
-        let info = field.attribute.as_ref();
-        let constraint = info
-            .filter(|info| !info.sensitive && !info.deprecated)
-            .map(|info| &info.constraint);
-        let Some(constraint @ (Optional | Required)) = constraint else {
+        let Some(AttributeInfo {
+            constraint: constraint @ (Optional | Required),
+            sensitive: false,
+            deprecated: false,
+            ..
+        }) = &field.attribute
+        else {
             panic!(
                 "the argument `{}` can only be required, or optional if it can be null",
                 field.name
@@ -188,29 +190,29 @@ impl Element {
     }
 
     /// Schema of the function that has these arguments
-    pub(super) fn function(&self, variadic: bool, output: &Self) -> FunctionSchema {
+    pub(super) fn function(&self, output: &Self) -> FunctionSchema {
         let Shape::Structure(structure) = &self.shape else {
             unreachable!("only the structures can be used as arguments");
         };
         let mut parameters = Vec::new();
-        let mut last = None;
+        let mut variadic = None;
         (structure.fields)(&mut |field| {
-            parameters.push(field.value.parameter(field));
-            last = match &field.value.shape {
-                Shape::List(ty) if variadic => Some(Parameter {
-                    allow_null: ty.nullable,
-                    ..ty.parameter(field)
-                }),
-                _ => None,
+            assert!(variadic.is_none(), "only the last argument can be variadic");
+            if !field.attribute.as_ref().is_some_and(|info| info.variadic) {
+                parameters.push(field.value.parameter(field));
+                return;
+            }
+            let Shape::List(ty) = &field.value.shape else {
+                panic!("the variadic argument `{}` must be a list", field.name);
             };
+            variadic = Some(Parameter {
+                allow_null: ty.nullable,
+                ..ty.parameter(field)
+            });
         });
-        if variadic {
-            parameters.pop();
-            assert!(last.is_some(), "the variadic argument must be a list");
-        }
         FunctionSchema {
             parameters,
-            variadic: last,
+            variadic,
             return_type: output.function_type(),
             description: (self.description)(),
             deprecated: structure.deprecated.then(String::new),

@@ -4,33 +4,20 @@ error: only the last field can be variadic
 7 |     #[tf(variadic)]
   |     ^
 
-error: a variadic argument only supports the options `borrow`, `rename`, `description`, and `validate`
+error: a block only supports the options `borrow`, `rename`, `description`, and `validate`
   --> tests/compile_errors/variadic.rs:14:5
    |
-14 |     #[tf(variadic, optional)]
-   |     ^
-
-error: the arguments of a function cannot have blocks
-  --> tests/compile_errors/variadic.rs:22:5
-   |
-22 |     #[tf(variadic)]
+14 |     #[tf(block, variadic)]
    |     ^
 
 error: a field without a name only supports the options `borrow`, and `validate`
-  --> tests/compile_errors/variadic.rs:38:20
+  --> tests/compile_errors/variadic.rs:30:20
    |
-38 | struct Member(i64, #[tf(variadic)] Vec<i64>);
+30 | struct Member(i64, #[tf(variadic)] Vec<i64>);
    |                    ^
 
-error[E0308]: mismatched types
-  --> tests/compile_errors/variadic.rs:34:11
+error[E0080]: evaluation of constant value failed
+  --> tests/compile_errors/variadic.rs:26:11
    |
-31 | #[derive(Schema)]
-   |          ------ in this derive macro expansion
-...
-34 |     rest: i64,
-   |           ^^^ expected `i64`, found `Vec<_>`
-   |
-   = note: expected type `i64`
-            found struct `Vec<_>`
-   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+26 |     rest: i64,
+   |           ^^^ evaluation panicked: a variadic argument must be a list, like `Vec<T>`

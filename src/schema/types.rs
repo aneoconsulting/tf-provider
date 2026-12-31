@@ -118,12 +118,6 @@ pub struct Map<T>(PhantomData<T>);
 /// This is the usual tuple under another name: `(String, Number)` can be used directly.
 pub type Tuple<T> = <T as IsTuple>::Tuple;
 
-/// Arguments of a function, whose last one is variadic: `T` can only be used as the input of a function
-///
-/// It is the type of the structures that have a field with the option `variadic` of the derive macro,
-/// see [`FunctionSchema::of`](super::FunctionSchema::of).
-pub struct Arguments<T>(PhantomData<T>);
-
 /// Structure that has attributes, and nested blocks
 ///
 /// It is meant to be derived with [`Schema`](derive@crate::schema::Schema).
@@ -286,6 +280,10 @@ pub struct AttributeInfo {
     pub sensitive: bool,
     /// Is the attribute deprecated
     pub deprecated: bool,
+    /// Does it contain all the remaining arguments when the structure is the input of a function
+    ///
+    /// It must be the last field, and a list. Otherwise, it is an attribute like the others.
+    pub variadic: bool,
 }
 
 impl AttributeInfo {
@@ -297,6 +295,7 @@ impl AttributeInfo {
             description: "",
             sensitive: false,
             deprecated: false,
+            variadic: false,
         }
     }
 }

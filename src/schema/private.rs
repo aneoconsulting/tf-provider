@@ -20,11 +20,11 @@ use std::{fmt, marker::PhantomData};
 
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
-    de::{DeserializeSeed, Error, MapAccess, Visitor, value::UnitDeserializer},
+    de::{DeserializeSeed, Error, Visitor, value::UnitDeserializer},
 };
 
 use super::{
-    AttributeLike, ValueLike,
+    ValueLike,
     sealed::{Foreign, is_optional_block},
 };
 use crate::{
@@ -33,34 +33,14 @@ use crate::{
 };
 
 pub use super::{
-    sealed::{AsBlock, default_constraint, has_dynamic},
+    sealed::{AsBlock, default_constraint, has_dynamic, is_list},
     shape::describe,
 };
-pub use crate::encoding::de::AttributeOwned;
 pub use serde;
 
 /// Error of a field that is missing
 pub fn required<T, E: Error>(value: Option<T>, name: &'static str) -> Result<T, E> {
     value.ok_or_else(|| E::missing_field(name))
-}
-
-/// Added before the names of the fields, for the functions to recognize a structure that derives `Schema`
-///
-/// The names from serde cannot be used: they include the aliases.
-pub const ARGUMENTS: &str = "$tf_provider::arguments";
-/// Same as [`ARGUMENTS`], for a structure whose last field contains all the remaining arguments
-///
-/// The name of this field is repeated for each of them.
-pub const VARIADIC: &str = "$tf_provider::variadic";
-
-/// Add an argument to the variadic field
-pub fn append<'de, T: AttributeLike + Deserialize<'de>, A: MapAccess<'de>>(
-    list: Option<Vec<T>>,
-    map: &mut A,
-) -> Result<Vec<T>, A::Error> {
-    let mut list = list.unwrap_or_default();
-    list.push(map.next_value::<AttributeOwned<T>>()?.0);
-    Ok(list)
 }
 
 /// Get the index of the field
@@ -97,8 +77,8 @@ pub struct Wrapper<T>(PhantomData<T>);
 /// See [`Wrapper`]
 pub trait NoWrapper<T> {
     /// Decoding of a field whose Terraform type is `A`
-    fn seed<A: ?Sized, const NULLABLE: bool>() -> ForeignSeed<Foreign<A, NULLABLE, false>, T> {
-        ForeignSeed(PhantomData)
+    fn seed<A: ?Sized, const NULLABLE: bool>() -> Seed<Foreign<A, NULLABLE, false>, T> {
+        Seed(PhantomData)
     }
 }
 
@@ -109,8 +89,8 @@ macro_rules! wrappers {
         $(impl<T> Wrapper<$wrapper<T>> {
             /// Decoding of a field whose Terraform type is `A`
             pub fn seed<A: ?Sized, const NULLABLE: bool>()
-            -> ForeignSeed<Foreign<A, $nullable, $unknown>, $wrapper<T>> {
-                ForeignSeed(PhantomData)
+            -> Seed<Foreign<A, $nullable, $unknown>, $wrapper<T>> {
+                Seed(PhantomData)
             }
         })*
     };
@@ -122,10 +102,15 @@ wrappers! {
     Option: true, false;
 }
 
-/// Decoding of a value of type `V` from the type `Y`
-pub struct ForeignSeed<Y, V>(PhantomData<(Y, V)>);
+/// Decoding of an attribute
+pub fn attribute<T>() -> Seed<T, T> {
+    Seed(PhantomData)
+}
 
-impl<'de, Y: ValueLike, V: Deserialize<'de>> DeserializeSeed<'de> for ForeignSeed<Y, V> {
+/// Decoding of a value of type `V` from the type `Y`
+pub struct Seed<Y, V>(PhantomData<(Y, V)>);
+
+impl<'de, Y: ValueLike, V: Deserialize<'de>> DeserializeSeed<'de> for Seed<Y, V> {
     type Value = V;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<V, D::Error> {

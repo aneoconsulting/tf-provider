@@ -641,6 +641,7 @@ impl FunctionSchema {
     /// `Value<Vec<Value<String>>>` accepts it, but not `Value<Vec<String>>`.
     ///
     /// The option `variadic` is for the last field, which is a [`Vec`] that contains all the remaining arguments.
+    /// It has no effect if the structure is used as an attribute, or as a block: the field is a list.
     ///
     /// # Panics
     ///
@@ -652,7 +653,7 @@ impl FunctionSchema {
                 "the arguments of a function are always present: use the structure without a wrapper"
             );
         }
-        Of::<I>::ELEMENT.function(I::Type::VARIADIC, &Of::<O>::ELEMENT)
+        Of::<I>::ELEMENT.function(&Of::<O>::ELEMENT)
     }
 }
 

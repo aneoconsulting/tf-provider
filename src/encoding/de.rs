@@ -26,7 +26,10 @@ use std::{fmt, marker::PhantomData};
 
 use serde::{
     Deserialize, Deserializer,
-    de::{DeserializeSeed, EnumAccess, Error, MapAccess, SeqAccess, VariantAccess, Visitor},
+    de::{
+        DeserializeSeed, EnumAccess, Error, MapAccess, SeqAccess, Unexpected, VariantAccess,
+        Visitor,
+    },
     forward_to_deserialize_any,
 };
 
@@ -274,7 +277,11 @@ impl<'de, Y: ValueLike + ?Sized, V: Visitor<'de>, const REQUESTED: u8> Visitor<'
         }
         self.inner.visit_newtype_struct(content)
     }
+    /// A structure could read its fields from a sequence, but only the arguments of a function are given this way
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<V::Value, A::Error> {
+        if matches!(Y::Type::SHAPE, Shape::Structure(_)) {
+            return Err(A::Error::invalid_type(Unexpected::Seq, &"an object"));
+        }
         self.inner.visit_seq(Elements::<Y, A>::new(seq))
     }
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<V::Value, A::Error> {

@@ -10,17 +10,9 @@ struct NotLast {
 }
 
 #[derive(Schema)]
-struct Options {
-    #[tf(variadic, optional)]
-    rest: Vec<i64>,
-}
-
-#[derive(Schema)]
-struct WithBlocks {
-    #[tf(block)]
+struct VariadicBlock {
+    #[tf(block, variadic)]
     nested: Vec<Inner>,
-    #[tf(variadic)]
-    rest: Vec<i64>,
 }
 
 #[derive(Schema)]

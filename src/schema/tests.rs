@@ -1711,3 +1711,90 @@ fn function_argument_options() {
     }
     crate::schema::FunctionSchema::of::<Args, bool>();
 }
+
+/// The structures can only be read from a sequence when they are the arguments of a function
+#[test]
+fn structure_from_sequence() {
+    #[derive(Schema)]
+    struct Inner {
+        field: i64,
+    }
+    #[derive(Schema)]
+    struct State<T> {
+        field: T,
+    }
+    fn error<T: AttributeLike + DeserializeOwned>(field: serde_json::Value) -> String {
+        let raw = RawValue::Json(json!({ "field": field }).to_string().into());
+        let mut diags = Diagnostics::default();
+        assert!(raw.deserialize::<State<T>>(&mut diags).is_none());
+        diags.errors.remove(0).summary.into_owned()
+    }
+
+    let refused = "invalid type: sequence, expected an object";
+    assert!(error::<Inner>(json!([1])).starts_with(refused));
+    assert!(error::<Value<Vec<Inner>>>(json!([[1]])).starts_with(refused));
+    let dynamic = json!({ "type": ["tuple", ["number"]], "value": [1] });
+    assert!(error::<Dynamic<Value<Inner>>>(dynamic).starts_with(refused));
+}
+
+/// The option `variadic` has no effect on the attributes, and accepts the other options
+#[test]
+fn variadic_attribute() {
+    #[derive(Serialize, Deserialize, PartialEq, Debug)]
+    struct Foreign(String);
+    #[derive(Schema, PartialEq, Debug)]
+    struct Args {
+        first: i64,
+        #[tf(optional, type = types::List<types::String>, variadic)]
+        rest: Value<Vec<Value<Foreign>>>,
+    }
+    #[derive(Schema, PartialEq, Debug)]
+    struct State {
+        args: Args,
+        #[tf(block)]
+        block: Vec<Args>,
+        #[tf(variadic)]
+        list: Vec<i64>,
+    }
+
+    let block = Schema::of::<State>().block;
+    let AttributeType::AttributeSingle(args) = &block.attributes["args"].attr_type else {
+        panic!("not a structure");
+    };
+    let list = AttributeType::List(AttributeType::String.into());
+    assert_eq!(args["rest"].attr_type, list);
+
+    let args = |rest| Args { first: 1, rest };
+    let foreign = Value::Value(Foreign("a".into()));
+    let state = State {
+        args: args(Value::Value(vec![foreign, Value::Null])),
+        block: vec![args(Value::Null)],
+        list: vec![2, 3],
+    };
+    let mut diags = Diagnostics::default();
+    let raw = RawValue::serialize(&mut diags, &state).unwrap();
+    assert_eq!(raw.deserialize(&mut diags), Some(state));
+
+    let variadic = crate::schema::FunctionSchema::of::<Args, bool>().variadic;
+    assert_eq!(variadic.unwrap().param_type, crate::schema::Type::String);
+}
+
+#[test]
+#[should_panic(expected = "only the last argument can be variadic")]
+fn variadic_not_last() {
+    struct Args;
+    impl ValueLike for Args {
+        type Type = types::Struct<Self>;
+    }
+    impl StructType for Args {
+        fn fields(visitor: FieldVisitor<Self>) {
+            let mut info = AttributeInfo::new("rest", AttributeConstraint::Required);
+            info.variadic = true;
+            let last = AttributeInfo::new("last", AttributeConstraint::Required);
+            visitor
+                .typed::<types::List<types::String>>(info)
+                .typed::<types::Bool>(last);
+        }
+    }
+    crate::schema::FunctionSchema::of::<Args, bool>();
+}

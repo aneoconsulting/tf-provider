@@ -15,19 +15,12 @@
 // limitations under the License.
 
 //! [`Function`] module
-use std::slice;
-
 use async_trait::async_trait;
-use serde::{
-    Deserialize, Serialize,
-    de::{self, value::BorrowedStrDeserializer},
-    forward_to_deserialize_any,
-};
+use serde::{Deserialize, Serialize, de, forward_to_deserialize_any};
 
 use crate::{
-    __private::{ARGUMENTS, VARIADIC},
     Diagnostics,
-    attribute_path::AttributePathStep,
+    attribute_path::{AttributePath, AttributePathStep},
     encoding::raw::RawValue,
     schema::FunctionSchema,
 };
@@ -78,7 +71,7 @@ pub trait Function: Send + Sync {
     /// a warning in diagnostics makes the call fail, even if there is no error.
     ///
     /// The path of a diagnostic starts with the argument: either its index, or its name in the schema.
-    /// The input can thus be validated with [`ValueLike::validate`](crate::schema::ValueLike::validate).
+    /// The input can thus be validated in this function with [`ValueLike::validate`](crate::schema::ValueLike::validate).
     async fn call<'a>(
         &self,
         diags: &mut Diagnostics,
@@ -141,18 +134,15 @@ impl<T: Function> DynamicFunction for T {
                 None
             }
             Ok(params) => {
-                let value = <T as Function>::call(self, diags, params).await;
-                locate_arguments(diags, || {
-                    <T as Function>::schema(self, &mut Diagnostics::default())
-                });
-                RawValue::serialize(diags, &value?)
+                let value = <T as Function>::call(self, diags, params).await?;
+                RawValue::serialize(diags, &value)
             }
             Err(DecoderError::UnsupportedFormat) => {
                 diags.root_error("Provider Bug: Unsupported format", "This is a provider bug.\nThe input type is not a struct, a vec, or a tuple.\nTherefore, it can not be parsed as a list of arguments.");
                 None
             }
-            Err(DecoderError::Argument(index, msg)) => {
-                diags.function_error(index as i64, msg);
+            Err(DecoderError::Argument(path, msg)) => {
+                diags.error_short(msg, path);
                 None
             }
             Err(DecoderError::Custom(msg)) => {
@@ -169,44 +159,32 @@ impl<T: Function + 'static> From<T> for Box<dyn DynamicFunction> {
     }
 }
 
-/// Replace the names of the arguments by their positions, as Terraform only knows the latter
-///
-/// The names come from the validation of the input.
-fn locate_arguments(diags: &mut Diagnostics, schema: impl FnOnce() -> Option<FunctionSchema>) {
-    use AttributePathStep::{Attribute, Index};
+impl FunctionSchema {
+    /// Replace the names of the arguments by their positions, as Terraform only knows the latter
+    ///
+    /// The names come from the validation of the input.
+    pub(crate) fn locate_arguments(&self, diags: &mut Diagnostics) {
+        use AttributePathStep::{Attribute, Index};
 
-    let all = diags.errors.iter_mut().chain(&mut diags.warnings);
-    let mut named = all
-        .map(|diag| &mut diag.attribute.steps)
-        .filter(|steps| matches!(steps[..], [Attribute(_), ..]))
-        .peekable();
-    if named.peek().is_none() {
-        return;
-    }
-    let Some(FunctionSchema {
-        parameters,
-        variadic,
-        ..
-    }) = schema()
-    else {
-        return;
-    };
-    for steps in named {
-        let Attribute(name) = &steps[0] else { continue };
-        let index = if let Some(index) = parameters.iter().position(|param| param.name == *name) {
-            index as i64
-        } else if variadic.as_ref().is_some_and(|param| param.name == *name) {
-            // Each element is an argument
-            let mut index = parameters.len() as i64;
-            if let Some(Index(element)) = steps.get(1) {
+        for diag in diags.errors.iter_mut().chain(&mut diags.warnings) {
+            let steps = &mut diag.attribute.steps;
+            let Some(Attribute(name)) = steps.first() else {
+                continue;
+            };
+            let mut parameters = self.parameters.iter().chain(&self.variadic);
+            let Some(position) = parameters.position(|param| param.name == *name) else {
+                continue;
+            };
+            let mut index = position as i64;
+            // Each element of the variadic argument is an argument
+            if position == self.parameters.len()
+                && let Some(Index(element)) = steps.get(1)
+            {
                 index += element;
                 steps.remove(1);
             }
-            index
-        } else {
-            continue;
-        };
-        steps[0] = Index(index);
+            steps[0] = Index(index);
+        }
     }
 }
 
@@ -219,7 +197,7 @@ struct Decoder<'de> {
 enum DecoderError {
     /// The input type is not a list of arguments
     UnsupportedFormat,
-    Argument(usize, String),
+    Argument(AttributePath, String),
     Custom(String),
 }
 
@@ -250,24 +228,6 @@ impl<'de> de::Deserializer<'de> for &mut Decoder<'de> {
         visitor.visit_seq(self)
     }
 
-    fn deserialize_struct<V: de::Visitor<'de>>(
-        self,
-        _name: &'static str,
-        fields: &'static [&'static str],
-        visitor: V,
-    ) -> Result<V::Value, Self::Error> {
-        let (names, variadic) = match fields {
-            [ARGUMENTS, names @ ..] => (names, None),
-            [VARIADIC, names @ .., last] => (names, Some(*last)),
-            _ => return visitor.visit_seq(self),
-        };
-        visitor.visit_map(Named {
-            decoder: self,
-            names: names.iter(),
-            variadic,
-        })
-    }
-
     fn deserialize_unit<V: de::Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         visitor.visit_unit()
     }
@@ -290,7 +250,7 @@ impl<'de> de::Deserializer<'de> for &mut Decoder<'de> {
 
     forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option
-        seq tuple tuple_struct map enum identifier ignored_any
+        seq tuple tuple_struct map struct enum identifier ignored_any
     }
 }
 
@@ -310,12 +270,9 @@ impl<'de> de::SeqAccess<'de> for Decoder<'de> {
         match param.decode(seed) {
             Ok(value) => Ok(Some(value)),
             Err((path, message)) => {
-                let message = if path.steps.is_empty() {
-                    message
-                } else {
-                    format!("could not decode `{path}`: {message}")
-                };
-                Err(DecoderError::Argument(index, message))
+                let mut argument = AttributePath::function_argument(index as i64);
+                argument.add_steps(path);
+                Err(DecoderError::Argument(argument, message))
             }
         }
     }
@@ -325,51 +282,19 @@ impl<'de> de::SeqAccess<'de> for Decoder<'de> {
     }
 }
 
-/// Arguments with the names of the fields
-struct Named<'a, 'de> {
-    decoder: &'a mut Decoder<'de>,
-    names: slice::Iter<'static, &'static str>,
-    /// Name of all the remaining arguments
-    variadic: Option<&'static str>,
-}
-
-impl<'de> de::MapAccess<'de> for Named<'_, 'de> {
-    type Error = DecoderError;
-
-    fn next_key_seed<K: de::DeserializeSeed<'de>>(
-        &mut self,
-        seed: K,
-    ) -> Result<Option<K::Value>, Self::Error> {
-        if self.decoder.params.is_empty() {
-            return Ok(None);
-        }
-        let name = self.names.next().copied().or(self.variadic);
-        name.map(|name| seed.deserialize(BorrowedStrDeserializer::new(name)))
-            .transpose()
-    }
-
-    fn next_value_seed<T: de::DeserializeSeed<'de>>(
-        &mut self,
-        seed: T,
-    ) -> Result<T::Value, Self::Error> {
-        let value = de::SeqAccess::next_element_seed(self.decoder, seed)?;
-        value.ok_or_else(|| de::Error::custom("missing argument"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        AttributePath,
-        schema::{Schema, ValueLike, types::Number},
-        tfplugin6::FunctionError,
-    };
+    use crate::schema::Schema;
 
     fn decode<'a, T: Deserialize<'a>>(params: &'a [RawValue]) -> (Result<T, DecoderError>, usize) {
         let mut decoder = Decoder { params, index: 0 };
         let result = T::deserialize(&mut decoder);
         (result, decoder.params.len())
+    }
+
+    fn argument(index: i64) -> AttributePath {
+        AttributePath::function_argument(index)
     }
 
     #[test]
@@ -408,71 +333,6 @@ mod tests {
         assert_eq!(call(vec![arg(1), arg(2)]), (None, 1));
     }
 
-    /// The names of the arguments are replaced by their positions
-    #[test]
-    fn validated_arguments() {
-        #[derive(Schema)]
-        struct Args {
-            first: i64,
-            #[tf(rename = "other")]
-            ports: Vec<Port>,
-            #[tf(variadic, validate = not_empty)]
-            rest: Vec<Port>,
-        }
-        #[derive(Serialize, Deserialize)]
-        struct Port(u16);
-        impl ValueLike for Port {
-            type Type = Number;
-            fn validate(&self, diags: &mut Diagnostics, path: AttributePath) {
-                if self.0 == 0 {
-                    diags.error_short("zero", path);
-                }
-            }
-        }
-        fn not_empty(rest: &[Port], diags: &mut Diagnostics, path: AttributePath) {
-            if rest.is_empty() {
-                diags.error_short("empty", path);
-            }
-        }
-
-        struct Validated;
-        #[async_trait]
-        impl Function for Validated {
-            type Input<'a> = Args;
-            type Output<'a> = i64;
-
-            fn schema(&self, _diags: &mut Diagnostics) -> Option<FunctionSchema> {
-                Some(FunctionSchema::of::<Args, i64>())
-            }
-            async fn call<'a>(&self, diags: &mut Diagnostics, args: Args) -> Option<i64> {
-                args.validate(diags, AttributePath::root());
-                Some(args.first)
-            }
-        }
-
-        let error = |params: &[&str]| {
-            let params = params.iter().map(|json| RawValue::Json((*json).into()));
-            let mut diags = Diagnostics::default();
-            let call = DynamicFunction::call(&Validated, &mut diags, params.collect());
-            futures::executor::block_on(call);
-            Option::<FunctionError>::from(diags).map(|error| (error.function_argument, error.text))
-        };
-        let expected = |index, text: &str| Some((index, text.to_string()));
-
-        assert_eq!(error(&["1", "[2]", "3"]), None);
-        assert_eq!(
-            error(&["1", "[2, 0]", "3"]),
-            expected(Some(1), "in `[1]`: zero")
-        );
-        assert_eq!(error(&["1", "[]", "3", "0"]), expected(Some(3), "zero"));
-        // Terraform still gives the name of the argument
-        assert_eq!(error(&["1", "[]"]), expected(Some(2), "empty"));
-        assert_eq!(
-            error(&["1", "[0]", "0"]),
-            expected(None, "Argument #2: in `[0]`: zero\nArgument #3: zero")
-        );
-    }
-
     #[test]
     fn arguments_are_decoded_like_states() {
         let json = |json: &str| RawValue::Json(json.into());
@@ -483,21 +343,24 @@ mod tests {
         let error = |params: &[RawValue]| decode::<(i64, i64)>(params).0.unwrap_err();
         assert!(matches!(
             error(&[json("1"), json("2 3")]),
-            DecoderError::Argument(1, message) if message.starts_with("trailing characters")
+            DecoderError::Argument(path, message)
+                if path == argument(1) && message.starts_with("trailing characters")
         ));
         assert!(matches!(
             error(&[json("null"), json("2")]),
-            DecoderError::Argument(0, message) if message.starts_with("invalid type: null")
+            DecoderError::Argument(path, message)
+                if path == argument(0) && message.starts_with("invalid type: null")
         ));
-        let error = decode::<(Vec<Vec<i64>>,)>(&[json("[[1], [2, null]]")]).0;
-        assert!(matches!(
-            error.unwrap_err(),
-            DecoderError::Argument(0, message) if message.starts_with("could not decode `[1][1]`: invalid type: null")
-        ));
-        let error = |params: &[RawValue]| decode::<(i64, i64)>(params).0.unwrap_err();
         assert!(matches!(
             error(&[json("1")]),
             DecoderError::Custom(message) if message.starts_with("invalid length 1")
+        ));
+
+        let error = decode::<(Vec<Vec<i64>>,)>(&[json("[[1], [2, null]]")]).0;
+        assert!(matches!(
+            error.unwrap_err(),
+            DecoderError::Argument(path, message)
+                if path == argument(0).index(1).index(1) && message.starts_with("invalid type: null")
         ));
     }
 
@@ -555,13 +418,13 @@ mod tests {
 
         let missing = DecoderError::Custom("missing field `b`".into());
         assert_eq!(decode::<Two>(&one).0, Err(missing));
-        let index = |error| match error {
-            DecoderError::Argument(index, _) => Some(index),
+        let path = |error| match error {
+            DecoderError::Argument(path, _) => Some(path),
             _ => None,
         };
         let error = decode::<Two>(&args(&["null", "1"])).0.unwrap_err();
-        assert_eq!(index(error), Some(0));
+        assert_eq!(path(error), Some(argument(0)));
         let error = decode::<Rest>(&args(&["1", "\"a\"", "2"])).0.unwrap_err();
-        assert_eq!(index(error), Some(2));
+        assert_eq!(path(error), Some(argument(2)));
     }
 }

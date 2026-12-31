@@ -23,9 +23,7 @@ use serde::{Deserializer, de::DeserializeSeed};
 use super::{
     AttributeConstraint, AttributeLike, BlockLike, ValueLike,
     shape::{Of, Shape, Structure},
-    types::{
-        Arguments, Bool, List, Map, Number, Object, Set, Struct, StructType, StructWithBlocks,
-    },
+    types::{Bool, List, Map, Number, Object, Set, Struct, StructType, StructWithBlocks},
 };
 use crate::{
     encoding::de::{Typed, decode},
@@ -88,10 +86,7 @@ pub trait AsStruct: Type {
     note = "the arguments are the fields of a structure that derives `Schema`, and that has no blocks: Terraform requires their names, so a tuple cannot be used"
 )]
 #[expect(unnameable_types, reason = "sealed")]
-pub trait AsArguments: Type {
-    /// The last field contains all the remaining arguments
-    const VARIADIC: bool;
-}
+pub trait AsArguments: Type {}
 
 /// Tuple of Rust
 #[diagnostic::on_unimplemented(
@@ -132,7 +127,6 @@ terraform_type! {
     [] Number => Shape::Number;
     [T: StructType] Struct<T> => Shape::Structure(Structure::new::<T>(false));
     [T: StructType] StructWithBlocks<T> => Shape::Structure(Structure::new::<T>(false));
-    [T: StructType] Arguments<T> => Shape::Structure(Structure::new::<T>(true));
     [T: StructType] Object<T> => Shape::Structure(Structure::new::<T>(true));
 }
 
@@ -228,12 +222,7 @@ macro_rules! tuple_type {
 
 tuple_sizes!(tuple_type);
 
-impl<T: StructType<Type: NoBlocks>> AsArguments for Struct<T> {
-    const VARIADIC: bool = false;
-}
-impl<T: StructType> AsArguments for Arguments<T> {
-    const VARIADIC: bool = true;
-}
+impl<T: StructType<Type: NoBlocks>> AsArguments for Struct<T> {}
 
 impl AsAttribute for String {}
 impl AsAttribute for Number {}
@@ -255,9 +244,6 @@ impl<T: StructType> AsStruct for StructWithBlocks<T> {
 impl<T: StructType> AsStruct for Object<T> {
     type Content = T;
 }
-impl<T: StructType> AsStruct for Arguments<T> {
-    type Content = T;
-}
 
 impl<T> NoBlocks for Struct<T> {}
 impl<T> NoBlocks for Object<T> {}
@@ -274,6 +260,11 @@ pub const fn default_constraint<T: ValueLike>() -> AttributeConstraint {
     } else {
         AttributeConstraint::Required
     }
+}
+
+/// Is it a list, that can contain the variadic arguments of a function
+pub const fn is_list<T: ValueLike>() -> bool {
+    matches!(Of::<T>::ELEMENT.shape, Shape::List(_))
 }
 
 /// Is there a value inside that must be sent with its type
