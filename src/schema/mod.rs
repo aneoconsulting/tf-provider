@@ -507,8 +507,8 @@ pub struct Parameter {
     pub allow_null: bool,
     /// Whether the parameter can be unknown or not
     ///
-    /// When enabled denotes that only wholly known
-    /// argument values will be passed to the provider. When disabled,
+    /// When enabled denotes that the argument can be unknown, or contain unknown values.
+    /// When disabled, only wholly known argument values will be passed to the provider:
     /// Terraform skips the function call entirely and assumes an unknown
     /// value result from the function.
     pub allow_unknown: bool,
