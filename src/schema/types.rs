@@ -78,7 +78,6 @@ pub type String = std::string::String;
 ///
 /// Here, it is only useful to implement [`ValueLike`] for a type that contains a `value::Dynamic`.
 /// The option `type` of the derive macro refuses it: a type of another crate does not send the type of its value.
-///
 #[doc(inline)]
 pub use crate::value::Dynamic;
 

@@ -277,11 +277,11 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             let mut decoded = quote!(__map.next_value::<#ty>()?);
             // The errors are attached to the field
             let span = ty.span().resolved_at(Span::call_site());
-            let checked = opts.attr_type.as_ref().unwrap_or(ty);
+            let schema_type = opts.attr_type.as_ref().unwrap_or(ty);
             if is_generic {
-                generic_checks.push(opts.check_type(&quote!(#checked)));
+                generic_checks.push(opts.check_type(&quote!(#schema_type)));
             } else {
-                checks.extend(immediate_check(&input.generics, checked, |ty| {
+                checks.extend(immediate_check(&input.generics, schema_type, |ty| {
                     opts.check_type(ty)
                 }));
             }
@@ -319,7 +319,6 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     __info.deprecated = #deprecated;
                     __info
                 }};
-                let schema_type = opts.attr_type.as_ref().unwrap_or(ty);
                 value_bounds.push(parse_quote! {
                     #schema_type: ::tf_provider::schema::AttributeLike
                 });
