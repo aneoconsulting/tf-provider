@@ -89,6 +89,41 @@ fn compare() {
     assert_eq!(BTreeSet::from(values).len(), 1);
 }
 
+/// The type sent with the value is not one of its elements
+#[test]
+fn typed_collections() {
+    #[derive(crate::schema::Schema)]
+    struct State<T: AttributeLike> {
+        field: Dynamic<T>,
+    }
+    fn decode<T: Serialize + DeserializeOwned + AttributeLike>(
+        ty: &serde_json::Value,
+        value: serde_json::Value,
+    ) -> Result<T, String> {
+        let mut diags = Diagnostics::default();
+        let raw = [&b"\x81\xa5field"[..], &encode(ty.clone(), value)].concat();
+        let state: Option<State<T>> = RawValue::MessagePack(raw).deserialize(&mut diags);
+        state
+            .map(|state| state.field.value)
+            .ok_or_else(|| diags.errors[0].summary.to_string())
+    }
+
+    let ty = json!(["list", ["object", {"name": "string", "children": "dynamic"}]]);
+    let list = json!([{"name": "a", "children": null}]);
+    let trees = vec![tree("a", Value::Null)];
+    assert_eq!(decode(&ty, list), Ok(Value::Value(trees)));
+    assert_eq!(decode(&ty, json!(null)), Ok(Value::<Vec<Tree>>::Null));
+
+    let ty = json!(["map", "number"]);
+    let map = BTreeMap::from([("a".to_string(), 1)]);
+    assert_eq!(decode(&ty, json!({"a": 1})), Ok(Some(map)));
+    assert_eq!(decode(&ty, json!(null)), Ok(None::<BTreeMap<String, u16>>));
+
+    let ty = json!(["tuple", ["number", "bool"]]);
+    assert_eq!(decode(&ty, json!([1, true])), Ok(Some((1, true))));
+    assert_eq!(decode(&ty, json!(null)), Ok(None::<(u16, bool)>));
+}
+
 #[test]
 fn deduce_type() {
     let ty = json!(["tuple", ["string"]]);

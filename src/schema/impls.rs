@@ -30,7 +30,7 @@ use serde::{Deserializer, Serialize, de::DeserializeSeed};
 
 use super::{
     AttributeLike, Description, ValueLike,
-    sealed::Untyped,
+    sealed::{Type, Untyped},
     types::{Bool, FieldVisitor, List, Map, Number, Set, Struct, StructType},
 };
 use crate::{
@@ -88,7 +88,7 @@ impl ValueLike for ValueAny {
 }
 
 macro_rules! schema_pointer {
-    ($([$($generics:tt)*] $ty:ty => $type:ty;)*) => {
+    ($([$($generics:tt)*] $ty:ty => $type:ty, $decode_element:expr;)*) => {
         $(impl<T: ValueLike + $($generics)*> ValueLike for $ty {
             type Type = $type;
             const NULLABLE: bool = T::NULLABLE;
@@ -103,7 +103,7 @@ macro_rules! schema_pointer {
                 seed: V,
                 deserializer: D,
             ) -> Result<V::Value, D::Error> {
-                T::decode_element(index, seed, deserializer)
+                $decode_element(index, seed, deserializer)
             }
 
             fn residual(&self) -> Option<Value<Infallible>> {
@@ -117,11 +117,12 @@ macro_rules! schema_pointer {
     };
 }
 schema_pointer! {
-    [?Sized] Box<T> => T::Type;
-    [?Sized] Arc<T> => T::Type;
-    [?Sized] &T => T::Type;
-    [ToOwned + ?Sized] Cow<'_, T> => T::Type;
-    [Sized] Dynamic<T> => Self;
+    [?Sized] Box<T> => T::Type, T::decode_element;
+    [?Sized] Arc<T> => T::Type, T::decode_element;
+    [?Sized] &T => T::Type, T::decode_element;
+    [ToOwned + ?Sized] Cow<'_, T> => T::Type, T::decode_element;
+    // Terraform sends a pair: the type, and the value
+    [Sized] Dynamic<T> => Self, <Self as Type>::decode_element;
 }
 
 macro_rules! schema_wrapper {
