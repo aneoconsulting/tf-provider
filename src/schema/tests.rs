@@ -544,12 +544,12 @@ fn foreign_types() {
     #[derive(Serialize, Deserialize)]
     struct Wrapper(String);
     #[derive(Serialize, Deserialize)]
-    struct ForeignSeed {}
+    struct NoWrapper {}
     type Alias = Value<Wrapper>;
 
     check_null_and_unknown! {
         #[tf(required, type = String)] Wrapper => REQUIRED, UNKNOWN;
-        #[tf(required, type = Map<String>)] ForeignSeed => REQUIRED, UNKNOWN;
+        #[tf(required, type = Map<String>)] NoWrapper => REQUIRED, UNKNOWN;
         #[tf(required, type = String)] MaybeUnknown<Wrapper> => REQUIRED, "";
         #[tf(required, type = String)] Value<Wrapper> => "", "";
         #[tf(optional, type = String)] Value<Wrapper> => "", "";
@@ -1590,34 +1590,6 @@ fn inexact_numbers() {
     }
 }
 
-/// The private states are in plain Message Pack, without the rules of Terraform
-#[test]
-fn private_states() {
-    #[derive(Debug, PartialEq, Schema)]
-    struct Private {
-        bare: f32,
-        value: Value<f32>,
-    }
-    fn decode(bare: impl Serialize, value: impl Serialize) -> Result<Private, String> {
-        #[derive(Serialize)]
-        struct Plain<T, U> {
-            bare: T,
-            value: U,
-        }
-        let mut diags = Diagnostics::default();
-        let private = rmp_serde::to_vec_named(&Plain { bare, value }).unwrap();
-        RawValue::deserialize_private_state(&mut diags, &private)
-            .ok_or_else(|| diags.errors[0].summary.to_string())
-    }
-
-    let value = Value::Value(0.1);
-    assert_eq!(decode(0.1_f64, 0.1_f64), Ok(Private { bare: 0.1, value }));
-    assert!(decode("0.5", 0.5).is_err());
-    assert!(decode(0.5, "0.5").is_err());
-    let null = "invalid type: unit value, expected f32";
-    assert_eq!(decode((), 0.5).unwrap_err(), null);
-}
-
 /// The schema of a function is deduced from its input and its output
 #[test]
 fn function() {
@@ -1797,4 +1769,32 @@ fn variadic_not_last() {
         }
     }
     crate::schema::FunctionSchema::of::<Args, bool>();
+}
+
+/// The private states are in plain Message Pack, without the rules of Terraform
+#[test]
+fn private_states() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Private {
+        bare: f32,
+        value: Value<f32>,
+    }
+    fn decode(bare: impl Serialize, value: impl Serialize) -> Result<Private, String> {
+        #[derive(Serialize)]
+        struct Plain<T, U> {
+            bare: T,
+            value: U,
+        }
+        let mut diags = Diagnostics::default();
+        let private = rmp_serde::to_vec_named(&Plain { bare, value }).unwrap();
+        RawValue::deserialize_private_state(&mut diags, &private)
+            .ok_or_else(|| diags.errors[0].summary.to_string())
+    }
+
+    let value = Value::Value(0.1);
+    assert_eq!(decode(0.1_f64, 0.1_f64), Ok(Private { bare: 0.1, value }));
+    assert!(decode("0.5", 0.5).is_err());
+    assert!(decode(0.5, "0.5").is_err());
+    let null = "invalid type: unit value, expected f32";
+    assert_eq!(decode((), 0.5).unwrap_err(), null);
 }

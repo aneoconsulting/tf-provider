@@ -26,19 +26,17 @@ use std::{
 
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
-    de::{Error as _, MapAccess, Visitor, value::MapAccessDeserializer},
+    de::{DeserializeSeed, Error as _, MapAccess, Visitor, value::MapAccessDeserializer},
 };
 use serde_bytes::ByteBuf;
 
 use crate::{
     encoding::{
-        DYNAMIC_NAME,
-        de::AttributeOwned,
-        raw,
+        DYNAMIC_NAME, raw,
         read::{Borrow, NULL, decode_dynamic},
         typing::{serialize_dynamic, with_type},
     },
-    schema::{AttributeLike, AttributeType, sealed::Type as _},
+    schema::{AttributeLike, AttributeType, private::attribute, sealed::Type as _},
     value::ValueAny,
 };
 
@@ -199,8 +197,7 @@ impl<T: AttributeLike> Dynamic<T> {
         T: Deserialize<'de>,
         E: serde::de::Error,
     {
-        let (ty, AttributeOwned(value)) =
-            decode_dynamic(data, borrow, PhantomData).map_err(E::custom)?;
+        let (ty, value) = decode_dynamic(data, borrow, attribute::<T>()).map_err(E::custom)?;
         Ok(Self { value, ty })
     }
 }
@@ -222,8 +219,7 @@ impl<'de, T: Deserialize<'de> + AttributeLike> Visitor<'de> for DynamicVisitor<T
 
     /// The outer value has the type, and the other formats only have the value
     fn visit_newtype_struct<D: Deserializer<'de>>(self, value: D) -> Result<Self::Value, D::Error> {
-        let AttributeOwned(value) = AttributeOwned::deserialize(value)?;
-        Ok(Dynamic::new(value))
+        attribute().deserialize(value).map(Dynamic::new)
     }
 
     fn visit_borrowed_bytes<E: serde::de::Error>(self, data: &'de [u8]) -> Result<Self::Value, E> {

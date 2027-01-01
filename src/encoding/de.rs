@@ -25,7 +25,7 @@
 use std::{fmt, marker::PhantomData};
 
 use serde::{
-    Deserialize, Deserializer,
+    Deserializer,
     de::{
         DeserializeSeed, EnumAccess, Error, MapAccess, SeqAccess, Unexpected, VariantAccess,
         Visitor,
@@ -36,21 +36,12 @@ use serde::{
 use super::{DYNAMIC_NAME, VALUE_NAME, read::Token};
 use crate::{
     schema::{
-        AttributeLike, ValueLike,
+        ValueLike,
         sealed::{Type, Untyped},
         shape::Shape,
     },
     value::number::is_number,
 };
-
-/// Decoding of an attribute from its type
-pub struct AttributeOwned<T>(pub T);
-
-impl<'de, T: AttributeLike + Deserialize<'de>> Deserialize<'de> for AttributeOwned<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        decode::<T, _, _>(PhantomData, deserializer).map(Self)
-    }
-}
 
 /// Decode a value of type `Y`
 pub(crate) fn decode<'de, Y: ValueLike + ?Sized, V: DeserializeSeed<'de>, D: Deserializer<'de>>(
@@ -92,6 +83,8 @@ const SINGLE: u8 = 3;
 const TEXT: u8 = 4;
 /// The content is the value itself, and not an unknown value
 const NEWTYPE: u8 = 5;
+/// The Rust type is a structure, whatever the Terraform one is
+const STRUCTURE: u8 = 6;
 
 impl<Y: ValueLike + ?Sized, I, const REQUESTED: u8> Typed<Y, I, REQUESTED> {
     pub(crate) fn new(inner: I) -> Self {
@@ -143,7 +136,7 @@ impl<'de, Y: ValueLike + ?Sized, D: Deserializer<'de>> Deserializer<'de> for Typ
         deserialize_bytes() => deserialize_bytes, ANY;
         deserialize_byte_buf() => deserialize_byte_buf, ANY;
         deserialize_option() => deserialize_option, ANY;
-        deserialize_struct(name: &'static str, fields: &'static [&'static str]) => deserialize_struct, ANY;
+        deserialize_struct(name: &'static str, fields: &'static [&'static str]) => deserialize_struct, STRUCTURE;
         deserialize_enum(name: &'static str, variants: &'static [&'static str]) => deserialize_enum, ANY;
         deserialize_identifier() => deserialize_identifier, ANY;
         deserialize_ignored_any() => deserialize_ignored_any, ANY;
@@ -279,7 +272,7 @@ impl<'de, Y: ValueLike + ?Sized, V: Visitor<'de>, const REQUESTED: u8> Visitor<'
     }
     /// A structure could read its fields from a sequence, but only the arguments of a function are given this way
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<V::Value, A::Error> {
-        if matches!(Y::Type::SHAPE, Shape::Structure(_)) {
+        if const { REQUESTED == STRUCTURE || matches!(Y::Type::SHAPE, Shape::Structure(_)) } {
             return Err(A::Error::invalid_type(Unexpected::Seq, &"an object"));
         }
         self.inner.visit_seq(Elements::<Y, A>::new(seq))
