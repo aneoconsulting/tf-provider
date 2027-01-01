@@ -177,10 +177,12 @@ macro_rules! visit_wide {
 macro_rules! visit_text {
     ($($method:ident($ty:ty);)*) => {
         $(fn $method<E: Error>(self, value: $ty) -> Result<V::Value, E> {
-            let is_number = match REQUESTED {
-                NUMBER | FLOAT => true,
-                TEXT => false,
-                _ => matches!(Y::Type::SHAPE, Shape::Number),
+            let is_number = const {
+                match REQUESTED {
+                    NUMBER | FLOAT => true,
+                    TEXT => false,
+                    _ => matches!(Y::Type::SHAPE, Shape::Number),
+                }
             };
             if !is_number {
                 return self.inner.$method(value);

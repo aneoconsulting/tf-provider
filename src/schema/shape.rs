@@ -135,12 +135,13 @@ impl Structure {
         &self,
         parents: &mut Parents,
         mut visit: impl FnMut(&Field, &mut Parents),
-    ) -> Result<(), String> {
+    ) -> Result<(), Cow<'static, str>> {
         if parents.contains(self) {
             return Err(format!(
                 "`{}` is recursive: a type that contains itself has no schema",
                 (self.name)()
-            ));
+            )
+            .into());
         }
         parents.push(*self);
         (self.fields)(&mut |field| visit(field, parents));
@@ -253,7 +254,11 @@ impl Shape {
     ///
     /// Terraform only knows the names and the types of the attributes.
     /// The nested dynamic values are not sent with their type if they are inside another one.
-    fn plain_type(&self, parents: &mut Parents, dynamic: bool) -> Result<AttributeType, String> {
+    fn plain_type(
+        &self,
+        parents: &mut Parents,
+        dynamic: bool,
+    ) -> Result<AttributeType, Cow<'static, str>> {
         let mut plain = |ty: &Element| ty.shape.plain_type(parents, dynamic);
         Ok(match self {
             Self::String => AttributeType::String,
@@ -298,7 +303,7 @@ impl Shape {
         received: Option<&AttributeType>,
     ) -> Result<(AttributeType, Plain<'a>), String> {
         let ty = self.type_of(&mut value, received);
-        let value = value.conform(&ty)?;
+        value.conform(&ty)?;
         Ok((ty, value))
     }
 

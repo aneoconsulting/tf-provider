@@ -19,7 +19,7 @@
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap},
-    fmt, iter,
+    fmt, iter, mem,
 };
 
 use serde::{
@@ -27,8 +27,8 @@ use serde::{
     de::{
         Error as _, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Visitor,
         value::{
-            CowStrDeserializer, Error, MapAccessDeserializer, MapDeserializer, SeqDeserializer,
-            UnitDeserializer,
+            CowStrDeserializer, Error, MapAccessDeserializer, MapDeserializer,
+            SeqAccessDeserializer, SeqDeserializer, UnitDeserializer,
         },
     },
     forward_to_deserialize_any,
@@ -172,54 +172,50 @@ impl Plain<'_> {
         Self::List(list)
     }
 
-    /// Representation of the value for the type `ty`, or an error if it has another type
+    /// Convert the value to its representation for the type `ty`, or give an error if it has another type
     ///
     /// A number can be encoded as a string.
     /// The missing attributes of an object are null.
-    pub(crate) fn conform(self, ty: &AttributeType) -> Result<Self, String> {
-        Ok(match (self, ty) {
+    pub(crate) fn conform(&mut self, ty: &AttributeType) -> Result<(), String> {
+        match (&mut *self, ty) {
             // The type of this part is sent with it
-            (Self::Dynamic(own, value), AttributeType::Any) if own != AttributeType::Any => {
-                let value = value.conform(&own)?;
-                Self::Dynamic(own, value.into())
+            (Self::Dynamic(own, value), AttributeType::Any) if *own != AttributeType::Any => {
+                value.conform(own)?;
             }
-            (Self::Dynamic(_, value), ty) => value.conform(ty)?,
-            (value @ (Self::Null | Self::Unknown), _)
-            | (value @ Self::Bool(_), AttributeType::Bool)
-            | (value @ (Self::Int(_) | Self::Float(_)), AttributeType::Number)
-            | (value @ Self::String(_), AttributeType::String) => value,
-            (Self::String(number), AttributeType::Number) => Self::number(&number)?,
+            (Self::Dynamic(_, value), ty) => {
+                value.conform(ty)?;
+                *self = mem::replace(value, Self::Null);
+            }
+            (Self::Null | Self::Unknown, _)
+            | (Self::Bool(_), AttributeType::Bool)
+            | (Self::Int(_) | Self::Float(_), AttributeType::Number)
+            | (Self::String(_), AttributeType::String) => {}
+            (Self::String(number), AttributeType::Number) => *self = Self::number(number)?,
             (Self::List(list), AttributeType::List(ty) | AttributeType::Set(ty)) => {
-                let list = list.into_iter().map(|value| value.conform(ty));
-                Self::List(list.collect::<Result<_, _>>()?)
+                list.iter_mut().try_for_each(|value| value.conform(ty))?;
             }
             (Self::List(list), AttributeType::Tuple(types)) if list.len() == types.len() => {
-                let list = list.into_iter().zip(types);
-                Self::List(
-                    list.map(|(value, ty)| value.conform(ty))
-                        .collect::<Result<_, _>>()?,
-                )
+                let mut list = list.iter_mut().zip(types);
+                list.try_for_each(|(value, ty)| value.conform(ty))?;
             }
             (Self::Map(map), AttributeType::Map(ty)) => {
-                let map = map.into_iter().map(|(k, v)| Ok((k, v.conform(ty)?)));
-                Self::Map(map.collect::<Result<_, String>>()?)
+                map.values_mut().try_for_each(|value| value.conform(ty))?;
             }
-            (Self::Map(mut map), AttributeType::Object(types)) => {
-                let object = types.iter().map(|(name, ty)| {
-                    let (name, value) = map
-                        .remove_entry(&**name)
-                        .unwrap_or_else(|| (name.clone().into(), Self::Null));
-                    Ok((name, value.conform(ty)?))
-                });
-                let object = object.collect::<Result<_, String>>()?;
-                if let Some(name) = map.keys().next() {
-                    return Err(format!("unexpected attribute `{name}`"));
+            (Self::Map(map), AttributeType::Object(types)) => {
+                for (name, value) in map.iter_mut() {
+                    let ty = types.get(&**name);
+                    value.conform(ty.ok_or_else(|| format!("unexpected attribute `{name}`"))?)?;
                 }
-                Self::Map(object)
+                if map.len() < types.len() {
+                    for name in types.keys() {
+                        map.entry(name.clone().into()).or_insert(Self::Null);
+                    }
+                }
             }
             (_, AttributeType::Any) => return Err("expected a value with its type".into()),
             (_, ty) => return Err(format!("the value does not have the type {ty}")),
-        })
+        }
+        Ok(())
     }
 
     /// Number that Terraform encodes as a string when it has no exact representation: `0.1`
@@ -304,12 +300,8 @@ impl<'de> Visitor<'de> for PlainVisitor {
     fn visit_borrowed_str<E>(self, value: &'de str) -> Result<Self::Value, E> {
         Ok(Plain::String(value.into()))
     }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let mut list = Vec::new();
-        while let Some(value) = seq.next_element()? {
-            list.push(value);
-        }
-        Ok(Plain::list(list))
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+        Vec::deserialize(SeqAccessDeserializer::new(seq)).map(Plain::list)
     }
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
         BTreeMap::deserialize(MapAccessDeserializer::new(map)).map(Plain::Map)

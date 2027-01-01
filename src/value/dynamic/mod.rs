@@ -189,7 +189,7 @@ impl<T: Serialize + AttributeLike> Serialize for Dynamic<T> {
 impl<'de, T: Deserialize<'de> + AttributeLike> Dynamic<T> {
     /// Decode a value sent with its type
     fn from_plain<E: serde::de::Error>(value: Plain<'de>) -> Result<Self, E> {
-        let value = match value {
+        let mut value = match value {
             // `{"type": type, "value": value}` in JSON
             Plain::Map(mut pair) => {
                 let mut field = |name| pair.remove(name).ok_or_else(|| E::missing_field(name));
@@ -198,7 +198,8 @@ impl<'de, T: Deserialize<'de> + AttributeLike> Dynamic<T> {
             }
             value => value,
         };
-        let (ty, value) = match value.conform(&AttributeType::Any).map_err(E::custom)? {
+        value.conform(&AttributeType::Any).map_err(E::custom)?;
+        let (ty, value) = match value {
             Plain::Dynamic(ty, value) => {
                 // The nested values can be sent with their own type
                 let resolved = Shape::Untyped.resolve(*value, Some(&ty));

@@ -789,7 +789,6 @@ fn changed_elements() {
     let old = object(json!({"names": ["list", "string"]}));
     let new = object(json!({"names": ["list", "string"], "size": "number"}));
     assert_eq!(encoded(&value).0, json!(["tuple", [new, old]]));
-    value[1].size = Value::Unknown;
     value[1].size = Value::Value(2.);
     assert_eq!(encoded(&value).0, json!(["list", new]));
 
