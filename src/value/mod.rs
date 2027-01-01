@@ -23,6 +23,7 @@
 pub(crate) mod de;
 mod dynamic;
 mod methods;
+pub mod number;
 
 use std::{
     borrow::Cow,
@@ -36,7 +37,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-pub use self::dynamic::Dynamic;
+pub use self::{dynamic::Dynamic, number::Number};
 use crate::utils::serde_unknown;
 
 /// Encode either a known value, a null value, or an unknown value as specified by the Terraform protocol.

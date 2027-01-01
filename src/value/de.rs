@@ -24,17 +24,18 @@ use std::{collections::BTreeMap, fmt, marker::PhantomData};
 use serde::{
     Deserialize, Deserializer,
     de::{
-        EnumAccess, Error, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Visitor,
+        Error, IgnoredAny, IntoDeserializer, MapAccess, SeqAccess, Visitor,
         value::{
             BorrowedBytesDeserializer, BorrowedStrDeserializer, BytesDeserializer,
-            EnumAccessDeserializer, MapAccessDeserializer, SeqAccessDeserializer, UnitDeserializer,
+            MapAccessDeserializer, SeqAccessDeserializer, UnitDeserializer,
         },
     },
     forward_to_deserialize_any,
 };
 
 use crate::{
-    encoding::de::Typed,
+    encoding::{VALUE_NAME, de::decode},
+    schema::sealed::Untyped,
     value::{Value, ValueAny},
 };
 
@@ -42,9 +43,10 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Value<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let visitor = ValueVisitor {
             human_readable: deserializer.is_human_readable(),
+            is_read: false,
             content: PhantomData,
         };
-        deserializer.deserialize_any(visitor)
+        deserializer.deserialize_newtype_struct(VALUE_NAME, visitor)
     }
 }
 
@@ -53,8 +55,26 @@ pub(crate) fn unknown<'de, E: Error>(human_readable: bool) -> impl Deserializer<
     Content(Unknown(PhantomData), human_readable)
 }
 
+/// Error whose message is not used
+#[derive(Debug)]
+struct Refused;
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the value is refused")
+    }
+}
+impl std::error::Error for Refused {}
+impl Error for Refused {
+    fn custom<M: fmt::Display>(_: M) -> Self {
+        Self
+    }
+}
+
 struct ValueVisitor<T> {
     human_readable: bool,
+    /// The value has been read, instead of its name
+    is_read: bool,
     content: PhantomData<T>,
 }
 
@@ -65,7 +85,7 @@ macro_rules! visit_content {
             fn $visit<E: Error>(self, value: $type) -> Result<Self::Value, E> {
                 // The numbers can be sent as strings
                 let content = Content($deserializer(value), self.human_readable);
-                T::deserialize(Typed::untyped(content)).map(Value::Value)
+                decode::<Untyped, _, _>(PhantomData, content).map(Value::Value)
             }
         )*
     };
@@ -82,8 +102,6 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ValueVisitor<T> {
         visit_bool(bool) => IntoDeserializer::into_deserializer;
         visit_i64(i64) => IntoDeserializer::into_deserializer;
         visit_u64(u64) => IntoDeserializer::into_deserializer;
-        visit_i128(i128) => IntoDeserializer::into_deserializer;
-        visit_u128(u128) => IntoDeserializer::into_deserializer;
         visit_f64(f64) => IntoDeserializer::into_deserializer;
         visit_str(&str) => IntoDeserializer::into_deserializer;
         visit_borrowed_str(&'de str) => BorrowedStrDeserializer::new;
@@ -106,27 +124,26 @@ impl<'de, T: Deserialize<'de>> Visitor<'de> for ValueVisitor<T> {
         ))
         .map(Value::Value)
     }
-    fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
-        T::deserialize(Content(
-            EnumAccessDeserializer::new(data),
-            self.human_readable,
-        ))
-        .map(Value::Value)
-    }
-
     fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
         self.visit_unit()
     }
     fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
         // The content itself might be nullable
-        let content = T::deserialize(UnitDeserializer::<E>::new());
+        let content = T::deserialize(UnitDeserializer::<Refused>::new());
         Ok(content.map_or(Value::Null, Value::Value))
+    }
+    fn visit_some<D: Deserializer<'de>>(self, content: D) -> Result<Self::Value, D::Error> {
+        T::deserialize(content).map(Value::Value)
     }
     /// Unknown values are encoded as a Message Pack extension, seen as a newtype
     fn visit_newtype_struct<D: Deserializer<'de>>(self, ext: D) -> Result<Self::Value, D::Error> {
+        if !self.is_read {
+            let is_read = true;
+            return ext.deserialize_any(Self { is_read, ..self });
+        }
         IgnoredAny::deserialize(ext)?;
         // The content itself might be able to be unknown
-        let content = T::deserialize(unknown::<D::Error>(self.human_readable));
+        let content = T::deserialize(unknown::<Refused>(self.human_readable));
         Ok(content.map_or(Value::Unknown, Value::Value))
     }
 }
@@ -235,7 +252,6 @@ impl<'de, E: Error> Deserializer<'de> for Unknown<E> {
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, E> {
         visitor.visit_newtype_struct(UnitDeserializer::new())
     }
-
     forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
         bytes byte_buf option unit unit_struct newtype_struct seq tuple
@@ -414,6 +430,29 @@ mod tests {
                 assert!(error.summary.starts_with(message), "{}", error.summary);
                 assert_eq!(error.attribute, path);
             }
+        }
+    }
+
+    #[test]
+    fn errors_in_variants() {
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Rule {
+            Port(u16),
+            Range { start: u16, end: u16 },
+        }
+        let json = json!([{"port": 80}, {"range": {"start": 1, "end": "a"}}]);
+        for raw in [
+            RawValue::MessagePack(rmp_serde::to_vec(&json).unwrap()),
+            RawValue::Json(serde_json::to_vec(&json).unwrap()),
+        ] {
+            let mut diags = Diagnostics::default();
+            assert_eq!(raw.deserialize::<Vec<Rule>>(&mut diags), None);
+            let path = AttributePath::function_argument(1);
+            assert_eq!(
+                diags.errors[0].attribute,
+                path.attribute("range").attribute("end")
+            );
         }
     }
 }

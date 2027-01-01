@@ -18,12 +18,11 @@
 
 use std::marker::PhantomData;
 
-use super::{
-    de::Typed,
-    ser::{DYNAMIC_NAME, to_plain},
+use super::{de::Typed, read, terraform::Terraform};
+use crate::{
+    attribute_path::AttributePath, diagnostics::Diagnostics, schema::sealed::Untyped, tfplugin6,
 };
-use crate::{attribute_path::AttributePath, diagnostics::Diagnostics, tfplugin6};
-use serde::{Deserialize, Deserializer, Serialize, de::DeserializeSeed, ser::Error as _};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeSeed};
 use serde_path_to_error::Segment;
 
 /// Encode a dynamic value with either Message Pack or JSON encoding
@@ -35,7 +34,6 @@ pub enum RawValue {
     Json(Vec<u8>),
 }
 
-const NULL_MESSAGE_PACK: &[u8] = &[0xc0];
 const NULL_JSON: &[u8] = b"null";
 
 /// No data is the same as a null value
@@ -47,7 +45,7 @@ fn or_null<'a>(data: &'a [u8], null: &'a [u8]) -> &'a [u8] {
 pub(crate) type DecodeError = (AttributePath, String);
 
 /// Decode a value, and locate the error if any
-pub(crate) fn decode<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
+fn decode<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
     seed: S,
     deserializer: D,
 ) -> Result<S::Value, DecodeError> {
@@ -62,10 +60,10 @@ pub(crate) fn decode<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
             match segment {
                 Segment::Seq { index } => attribute.add_index(*index as i64),
                 // Struct fields and map keys cannot be distinguished
-                Segment::Map { key } => attribute.add_attribute(key.clone()),
-                // Not an attribute
-                Segment::Enum { variant } if variant == DYNAMIC_NAME => &mut attribute,
-                Segment::Enum { .. } | Segment::Unknown => break,
+                Segment::Map { key } | Segment::Enum { variant: key } => {
+                    attribute.add_attribute(key.clone())
+                }
+                Segment::Unknown => break,
             };
         }
         (attribute, error.to_string())
@@ -74,7 +72,10 @@ pub(crate) fn decode<'de, S: DeserializeSeed<'de>, D: Deserializer<'de>>(
 
 /// Encode a value like Terraform does in Message Pack
 pub(crate) fn to_vec<T: Serialize>(value: &T) -> Result<Vec<u8>, rmp_serde::encode::Error> {
-    rmp_serde::to_vec(&to_plain(value).map_err(rmp_serde::encode::Error::custom)?)
+    let mut data = Vec::with_capacity(128);
+    let mut serializer = rmp_serde::Serializer::new(&mut data).with_struct_map();
+    value.serialize(Terraform::new(&mut serializer))?;
+    Ok(data)
 }
 
 /// Report the decoding error on the attribute where it occured
@@ -96,7 +97,7 @@ impl RawValue {
     /// Check if the encoded value is null
     pub fn is_null(&self) -> bool {
         match self {
-            RawValue::MessagePack(mp) => mp.is_empty() || mp == NULL_MESSAGE_PACK,
+            RawValue::MessagePack(mp) => mp.is_empty() || mp == read::NULL,
             RawValue::Json(json) => json.is_empty() || json == NULL_JSON,
         }
     }
@@ -123,17 +124,11 @@ impl RawValue {
         seed: S,
     ) -> Result<S::Value, DecodeError> {
         match self {
-            Self::MessagePack(mp) => {
-                let data = or_null(mp, NULL_MESSAGE_PACK);
-                // Terraform uses the same representation as in JSON
-                let mut deserializer =
-                    rmp_serde::Deserializer::from_read_ref(data).with_human_readable();
-                decode(seed, Typed::untyped(&mut deserializer))
-            }
+            Self::MessagePack(mp) => read::decode(or_null(mp, read::NULL), seed),
             Self::Json(json) => {
                 let mut deserializer =
                     serde_json::Deserializer::from_slice(or_null(json, NULL_JSON));
-                let value = decode(seed, Typed::untyped(&mut deserializer))?;
+                let value = decode(seed, Typed::<Untyped<true>, _>::new(&mut deserializer))?;
                 let end = deserializer.end();
                 end.map_err(|error| (AttributePath::root(), error.to_string()))?;
                 Ok(value)
@@ -155,7 +150,7 @@ impl RawValue {
     where
         T: Deserialize<'a>,
     {
-        let data = or_null(data, NULL_MESSAGE_PACK);
+        let data = or_null(data, read::NULL);
         let deserializer = &mut rmp_serde::Deserializer::from_read_ref(data);
         report_decode(diags, decode(PhantomData, deserializer))
     }
@@ -231,6 +226,6 @@ impl From<RawValue> for tfplugin6::DynamicValue {
 
 impl Default for RawValue {
     fn default() -> Self {
-        RawValue::MessagePack(NULL_MESSAGE_PACK.to_vec())
+        RawValue::MessagePack(read::NULL.to_vec())
     }
 }

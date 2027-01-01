@@ -40,6 +40,8 @@ use crate::{
 pub trait Type {
     /// Same type as a value
     const SHAPE: Shape;
+    /// The value is the JSON of Terraform
+    const IS_JSON: bool = false;
 
     /// Decode an element of a value of this type
     ///
@@ -97,7 +99,9 @@ pub trait IsTuple {
 pub trait NoBlocks {}
 
 /// Terraform type of [`ValueAny`](crate::value::ValueAny), that can only be used inside a dynamic value
-pub struct Untyped;
+///
+/// `JSON` is set for the JSON of Terraform.
+pub struct Untyped<const JSON: bool = false>;
 
 // The Terraform types are also values, to be used inside each other: `List<Number>`
 macro_rules! terraform_type {
@@ -140,13 +144,15 @@ impl<A: ValueLike + ?Sized, const NULLABLE: bool, const UNKNOWN: bool> ValueLike
     const UNKNOWN: bool = UNKNOWN;
 }
 
-impl ValueLike for Untyped {
+impl<const JSON: bool> ValueLike for Untyped<JSON> {
     type Type = Self;
     const NULLABLE: bool = true;
     const UNKNOWN: bool = true;
 }
-impl Type for Untyped {
+#[diagnostic::do_not_recommend]
+impl<const JSON: bool> Type for Untyped<JSON> {
     const SHAPE: Shape = Shape::Untyped;
+    const IS_JSON: bool = JSON;
 
     /// The numbers inside can still be requested by the Rust type
     fn decode_element<'de, V: DeserializeSeed<'de>, D: Deserializer<'de>>(
@@ -154,7 +160,7 @@ impl Type for Untyped {
         seed: V,
         d: D,
     ) -> Result<V::Value, D::Error> {
-        seed.deserialize(Typed::untyped(d))
+        seed.deserialize(Typed::<Self, _>::new(d))
     }
 }
 

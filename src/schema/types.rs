@@ -82,7 +82,10 @@ pub type String = std::string::String;
 pub use crate::value::Dynamic;
 
 /// `number` of Terraform: an integer, or a floating-point number
-pub struct Number;
+///
+/// This is also a value, that keeps all the digits.
+#[doc(inline)]
+pub use crate::value::Number;
 
 /// `bool` of Terraform
 ///

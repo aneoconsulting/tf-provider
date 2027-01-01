@@ -35,8 +35,8 @@ use crate::{
         types::{self, AttributeInfo, BlockInfo, FieldVisitor, StructType},
     },
     value::{
-        self, Dynamic, MaybeUnknown, StructEmpty, Value, ValueAny, ValueList, ValueMap, ValueSet,
-        ValueString,
+        self, Dynamic, MaybeUnknown, Number, StructEmpty, Value, ValueAny, ValueList, ValueMap,
+        ValueSet, ValueString,
     },
 };
 
@@ -1392,7 +1392,8 @@ fn dynamic() {
 
     let ty = json!(["object", {"children": ["tuple", [["object", {"even": "number"}]]]}]);
     let json = json!({"tree": {"type": ty, "value": {"children": [{"even": 1}]}}});
-    let state: State = serde_json::from_value(json).unwrap();
+    let json = RawValue::Json(json.to_string().into());
+    let state: State = json.deserialize(&mut Diagnostics::default()).unwrap();
     check_errors(&state, &[("tree.children[0].even", "odd")]);
 }
 
@@ -1404,7 +1405,7 @@ fn numbers() {
         float: Value<f64>,
         single: Value<f32>,
         unsigned: Value<u64>,
-        large: Value<i128>,
+        large: Value<Number>,
         #[tf(optional)]
         list: Value<Vec<f64>>,
         map: Value<BTreeMap<String, Value<f64>>>,
@@ -1426,15 +1427,15 @@ fn numbers() {
     }
 
     let inner = Inner {
-        x: Value::Value(1e30),
+        x: Value::Value(1e22),
         name: Value::Value("0.1".into()),
     };
     let numbers = Numbers {
         float: Value::Value(0.1),
         single: Value::Value(0.1),
         unsigned: Value::Value(u64::MAX),
-        large: Value::Value(i128::MIN),
-        list: Value::Value(vec![0.1, 2.0, 1e30]),
+        large: Value::Value(i128::MIN.into()),
+        list: Value::Value(vec![0.1, 2.0, 1e22]),
         map: Value::Value(BTreeMap::from([
             ("a".into(), Value::Value(0.1)),
             ("b".into(), Value::Unknown),
@@ -1460,13 +1461,13 @@ fn numbers() {
             ..numbers.clone()
         },
     );
-    let inner = json!({"x": "1000000000000000000000000000000", "name": "0.1"});
+    let inner = json!({"x": 1e22, "name": "0.1"});
     assert_eq!(
         raw.unwrap().deserialize::<serde_json::Value>(&mut diags),
         Some(json!({
-            "float": "0.1", "single": "0.1", "unsigned": u64::MAX, "large": i128::MIN.to_string(),
-            "list": ["0.1", "2", "1000000000000000000000000000000"], "map": {"a": "0.1"}, "tuple": ["0.1", "0.1"], "boxed": "0.1",
-            "nested": [inner], "dynamic": null, "json": ["0.1", 1], "text": "0.1",
+            "float": 0.1, "single": 0.1_f32, "unsigned": u64::MAX, "large": i128::MIN.to_string(),
+            "list": [0.1, 2.0, 1e22], "map": {"a": 0.1}, "tuple": ["0.1", 0.1], "boxed": 0.1,
+            "nested": [inner], "dynamic": null, "json": [0.1, 1], "text": "0.1",
         }))
     );
 
@@ -1495,21 +1496,19 @@ fn manual_numbers() {
         x: f64,
         value: Value<f64>,
         option: Option<f32>,
-        large: u128,
-        keys: BTreeMap<u16, Value<i128>>,
+        large: Number,
         tuple: (String, f64),
         choices: Vec<Choice>,
     }
     let manual = Manual {
         x: 0.1,
-        value: Value::Value(1e30),
-        option: Some(0.1),
-        large: u128::MAX,
-        keys: BTreeMap::from([(5, Value::Value(i128::MIN))]),
+        value: Value::Value(1e22),
+        option: Some(0.5),
+        large: u128::MAX.into(),
         tuple: ("0.1".into(), 0.1),
         choices: vec![
             Choice::One(0.1),
-            Choice::Pair(0.1, "0.1".into()),
+            Choice::Pair(0.5, "0.1".into()),
             Choice::Fields {
                 x: Value::Value(0.1),
             },
@@ -1519,7 +1518,7 @@ fn manual_numbers() {
     let mut diags = Diagnostics::default();
     let raw = RawValue::serialize(&mut diags, &manual).unwrap();
     let json: serde_json::Value = raw.deserialize(&mut diags).unwrap();
-    assert_eq!(json["x"], json!("0.1"));
+    assert_eq!(json["x"], json!(0.1));
     for raw in [raw, RawValue::Json(json.to_string().into_bytes())] {
         assert_eq!(
             raw.deserialize(&mut diags).as_ref(),
@@ -1575,6 +1574,10 @@ fn inexact_numbers() {
             third,
             format!("the number {third} is too large, or too precise"),
         ),
+        (
+            "9007199254740993",
+            "the number 9007199254740993 is too large, or too precise".into(),
+        ),
         ("abc", r#"invalid type: string "abc", expected f"#.into()),
     ] {
         let raw = RawValue::Json(json!({"x": value}).to_string().into_bytes());
@@ -1585,4 +1588,32 @@ fn inexact_numbers() {
             assert_eq!(diag.attribute, AttributePath::new("x"));
         }
     }
+}
+
+/// The private states are in plain Message Pack, without the rules of Terraform
+#[test]
+fn private_states() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Private {
+        bare: f32,
+        value: Value<f32>,
+    }
+    fn decode(bare: impl Serialize, value: impl Serialize) -> Result<Private, String> {
+        #[derive(Serialize)]
+        struct Plain<T, U> {
+            bare: T,
+            value: U,
+        }
+        let mut diags = Diagnostics::default();
+        let private = rmp_serde::to_vec_named(&Plain { bare, value }).unwrap();
+        RawValue::deserialize_private_state(&mut diags, &private)
+            .ok_or_else(|| diags.errors[0].summary.to_string())
+    }
+
+    let value = Value::Value(0.1);
+    assert_eq!(decode(0.1_f64, 0.1_f64), Ok(Private { bare: 0.1, value }));
+    assert!(decode("0.5", 0.5).is_err());
+    assert!(decode(0.5, "0.5").is_err());
+    let null = "invalid type: unit value, expected f32";
+    assert_eq!(decode((), 0.5).unwrap_err(), null);
 }

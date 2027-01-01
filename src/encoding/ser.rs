@@ -14,294 +14,253 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Serialization of the values without losing anything that Terraform distinguishes
-
-use std::{borrow::Cow, collections::BTreeMap, fmt::Display};
+//! Serialization of the content of the dynamic values, without losing anything that Terraform distinguishes
+//!
+//! Terraform distinguishes fewer values than serde: [`Simple`] merges them, and a [`Target`] only handles the others.
 
 use serde::{
     Serialize, Serializer,
     de::value::Error,
     ser::{
-        Error as _, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
-        SerializeTuple, SerializeTupleStruct, SerializeTupleVariant,
+        Error as _, Impossible, SerializeMap, SerializeSeq, SerializeStruct,
+        SerializeStructVariant, SerializeTuple, SerializeTupleStruct, SerializeTupleVariant,
     },
 };
 
-use super::plain::Plain;
+use super::DYNAMIC_NAME;
 
-/// Convert a value without losing its numbers
-pub(crate) fn to_plain<T: Serialize + ?Sized>(value: &T) -> Result<Plain<'static>, Error> {
-    value.serialize(PlainSerializer::default())
+/// Value that does not contain others
+#[derive(Clone, Copy)]
+pub(crate) enum Scalar<'a> {
+    Null,
+    Unknown,
+    Bool(bool),
+    Int(i64),
+    Uint(u64),
+    Float(f64),
+    String(&'a str),
+    Bytes(&'a [u8]),
 }
 
-/// Convert the content of a [`Dynamic`](crate::value::Dynamic), the nested ones being left as they are
-pub(crate) fn to_plain_content<T: Serialize + ?Sized>(value: &T) -> Result<Plain<'static>, Error> {
-    value.serialize(PlainSerializer {
-        nested: true,
-        ..Default::default()
-    })
+/// What is done with the values
+pub(crate) trait Target: Sized {
+    type Ok;
+    /// The elements of a list have no key
+    type Content: SerializeMap<Ok = Self::Ok, Error = Error>;
+
+    fn scalar(self, value: Scalar) -> Result<Self::Ok, Error>;
+
+    fn collection(self, _: Kind, _: Option<usize>) -> Result<Self::Content, Error> {
+        Err(Error::custom(NOT_A_KEY))
+    }
+
+    /// Variant of an enumeration that is directly a collection
+    fn variant(self, _: &'static str, _: Kind, _: usize) -> Result<Self::Content, Error> {
+        Err(Error::custom(NOT_A_KEY))
+    }
 }
 
-/// Name with which [`Dynamic`](crate::value::Dynamic) is recognized
-///
-/// The whole type is only known by the outermost one. The others give what they contain:
-/// they are serialized again as not human readable, and they are deserialized as a variant with this name.
-pub(crate) const DYNAMIC_NAME: &str = "$tf_provider::Dynamic";
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Kind {
+    List,
+    /// Nested dynamic value: its type, and its content
+    Nested,
+    Map,
+}
 
-#[derive(Clone, Copy, Default)]
-struct PlainSerializer {
-    /// Inside a dynamic value
-    nested: bool,
-    /// The value is itself a nested dynamic value
+/// Serializer that gives the values to a target
+pub(crate) struct Simple<T> {
+    target: T,
+    /// The value is the content of a nested dynamic value
     dynamic: bool,
 }
 
-impl PlainSerializer {
-    fn content<T: Serialize + ?Sized>(self, value: &T) -> Result<Plain<'static>, Error> {
-        value.serialize(Self {
-            dynamic: false,
-            ..self
-        })
-    }
-
-    fn collection<C: Default>(self, variant: Option<&'static str>) -> Result<Collection<C>, Error> {
-        Ok(Collection {
-            serializer: self,
-            content: C::default(),
-            key: "".into(),
-            variant,
-        })
+impl<T> Simple<T> {
+    pub(crate) fn new(target: T) -> Self {
+        let dynamic = false;
+        Self { target, dynamic }
     }
 }
 
-/// Content of a collection, or of the variant of an enumeration
-struct Collection<C> {
-    serializer: PlainSerializer,
-    content: C,
-    key: Cow<'static, str>,
-    variant: Option<&'static str>,
+macro_rules! scalars {
+    ($($method:ident($ty:ty) => $variant:ident;)*) => {
+        $(fn $method(self, value: $ty) -> Result<T::Ok, Error> {
+            self.target.scalar(Scalar::$variant(value.into()))
+        })*
+    };
 }
-
-type List = Collection<Vec<Plain<'static>>>;
-type Map = Collection<BTreeMap<Cow<'static, str>, Plain<'static>>>;
-
-fn variant(name: Option<&'static str>, value: Plain<'static>) -> Result<Plain<'static>, Error> {
-    Ok(match name {
-        Some(name) => Plain::Map(BTreeMap::from([(name.into(), value)])),
-        None => value,
-    })
-}
-
-macro_rules! integers {
-    ($($method:ident($ty:ty);)*) => {
-        $(fn $method(self, value: $ty) -> Result<Self::Ok, Error> {
-            Ok(Plain::Int(value.into()))
+macro_rules! collections {
+    ($($method:ident($($arg:ident: $ty:ty),*) -> $ok:ident => $kind:ident, $len:expr;)*) => {
+        $(fn $method(self, $($arg: $ty),*) -> Result<Self::$ok, Error> {
+            self.target.collection(Kind::$kind, $len).map(Content)
         })*
     };
 }
 
-impl Serializer for PlainSerializer {
-    type Ok = Plain<'static>;
+impl<T: Target> Serializer for Simple<T> {
+    type Ok = T::Ok;
     type Error = Error;
-    type SerializeSeq = List;
-    type SerializeTuple = List;
-    type SerializeTupleStruct = List;
-    type SerializeTupleVariant = List;
-    type SerializeMap = Map;
-    type SerializeStruct = Map;
-    type SerializeStructVariant = Map;
+    type SerializeSeq = Content<T::Content>;
+    type SerializeTuple = Content<T::Content>;
+    type SerializeTupleStruct = Content<T::Content>;
+    type SerializeTupleVariant = Content<T::Content>;
+    type SerializeMap = T::Content;
+    type SerializeStruct = Content<T::Content>;
+    type SerializeStructVariant = Content<T::Content>;
 
     fn is_human_readable(&self) -> bool {
         !self.dynamic
     }
 
-    integers! {
-        serialize_i8(i8);
-        serialize_i16(i16);
-        serialize_i32(i32);
-        serialize_i64(i64);
-        serialize_i128(i128);
-        serialize_u8(u8);
-        serialize_u16(u16);
-        serialize_u32(u32);
-        serialize_u64(u64);
+    scalars! {
+        serialize_bool(bool) => Bool;
+        serialize_i8(i8) => Int;
+        serialize_i16(i16) => Int;
+        serialize_i32(i32) => Int;
+        serialize_i64(i64) => Int;
+        serialize_u8(u8) => Uint;
+        serialize_u16(u16) => Uint;
+        serialize_u32(u32) => Uint;
+        serialize_u64(u64) => Uint;
+        serialize_f32(f32) => Float;
+        serialize_f64(f64) => Float;
+        serialize_str(&str) => String;
+        serialize_bytes(&[u8]) => Bytes;
     }
-    fn serialize_u128(self, value: u128) -> Result<Self::Ok, Error> {
-        Ok(value
-            .try_into()
-            .map_or_else(|_| Plain::String(value.to_string().into()), Plain::Int))
+    fn serialize_char(self, value: char) -> Result<T::Ok, Error> {
+        self.serialize_str(value.encode_utf8(&mut [0; 4]))
     }
-    fn serialize_bool(self, value: bool) -> Result<Self::Ok, Error> {
-        Ok(Plain::Bool(value))
+    fn serialize_none(self) -> Result<T::Ok, Error> {
+        self.serialize_unit()
     }
-    fn serialize_f32(self, value: f32) -> Result<Self::Ok, Error> {
-        // Shortest decimal number, instead of the exact value
-        self.serialize_f64(value.to_string().parse().map_err(Error::custom)?)
+    fn serialize_some<V: Serialize + ?Sized>(self, value: &V) -> Result<T::Ok, Error> {
+        value.serialize(Simple::new(self.target))
     }
-    fn serialize_f64(self, value: f64) -> Result<Self::Ok, Error> {
-        if !value.is_finite() {
-            return Err(Error::custom(format_args!(
-                "`{value}` is not a number for Terraform"
-            )));
-        }
-        Ok(Plain::Float(value))
+    fn serialize_unit(self) -> Result<T::Ok, Error> {
+        self.target.scalar(Scalar::Null)
     }
-    fn serialize_char(self, value: char) -> Result<Self::Ok, Error> {
-        self.collect_str(&value)
-    }
-    fn serialize_str(self, value: &str) -> Result<Self::Ok, Error> {
-        self.collect_str(value)
-    }
-    fn collect_str<T: Display + ?Sized>(self, value: &T) -> Result<Self::Ok, Error> {
-        Ok(Plain::String(value.to_string().into()))
-    }
-    fn serialize_bytes(self, value: &[u8]) -> Result<Self::Ok, Error> {
-        Ok(Plain::Bytes(value.to_vec().into()))
-    }
-    fn serialize_none(self) -> Result<Self::Ok, Error> {
-        Ok(Plain::Null)
-    }
-    fn serialize_some<T: Serialize + ?Sized>(self, value: &T) -> Result<Self::Ok, Error> {
-        self.content(value)
-    }
-    fn serialize_unit(self) -> Result<Self::Ok, Error> {
-        Ok(Plain::Null)
-    }
-    fn serialize_unit_struct(self, _: &'static str) -> Result<Self::Ok, Error> {
-        Ok(Plain::List(Vec::new()))
+    fn serialize_unit_struct(self, _: &'static str) -> Result<T::Ok, Error> {
+        self.target.collection(Kind::List, Some(0))?.end()
     }
     fn serialize_unit_variant(
         self,
         _: &'static str,
         _: u32,
         variant: &'static str,
-    ) -> Result<Self::Ok, Error> {
-        Ok(Plain::String(variant.into()))
+    ) -> Result<T::Ok, Error> {
+        self.serialize_str(variant)
     }
-    fn serialize_newtype_struct<T: Serialize + ?Sized>(
+    fn serialize_newtype_struct<V: Serialize + ?Sized>(
         self,
         name: &'static str,
-        value: &T,
-    ) -> Result<Self::Ok, Error> {
+        value: &V,
+    ) -> Result<T::Ok, Error> {
         if name == rmp_serde::MSGPACK_EXT_STRUCT_NAME {
-            return Ok(Plain::Unknown);
+            return self.target.scalar(Scalar::Unknown);
         }
-        if name == DYNAMIC_NAME {
-            return value.serialize(Self {
-                dynamic: self.nested,
-                ..self
-            });
-        }
-        self.content(value)
+        value.serialize(Simple {
+            target: self.target,
+            dynamic: name == DYNAMIC_NAME,
+        })
     }
-    fn serialize_newtype_variant<T: Serialize + ?Sized>(
+    fn serialize_newtype_variant<V: Serialize + ?Sized>(
         self,
         _: &'static str,
         _: u32,
-        name: &'static str,
-        value: &T,
-    ) -> Result<Self::Ok, Error> {
-        variant(Some(name), self.content(value)?)
+        variant: &'static str,
+        value: &V,
+    ) -> Result<T::Ok, Error> {
+        let mut map = self.serialize_map(Some(1))?;
+        map.serialize_entry(variant, value)?;
+        map.end()
     }
-    fn serialize_seq(self, _: Option<usize>) -> Result<List, Error> {
-        self.collection(None)
+    collections! {
+        serialize_seq(len: Option<usize>) -> SerializeSeq => List, len;
+        serialize_tuple_struct(_name: &'static str, len: usize) -> SerializeTupleStruct => List, Some(len);
+        serialize_struct(_name: &'static str, len: usize) -> SerializeStruct => Map, Some(len);
     }
-    fn serialize_tuple(self, _: usize) -> Result<List, Error> {
-        self.collection(None)
+    fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple, Error> {
+        let kind = if self.dynamic {
+            Kind::Nested
+        } else {
+            Kind::List
+        };
+        self.target.collection(kind, Some(len)).map(Content)
     }
-    fn serialize_tuple_struct(self, _: &'static str, _: usize) -> Result<List, Error> {
-        self.collection(None)
+    fn serialize_map(self, len: Option<usize>) -> Result<T::Content, Error> {
+        self.target.collection(Kind::Map, len)
     }
     fn serialize_tuple_variant(
         self,
         _: &'static str,
         _: u32,
-        name: &'static str,
-        _: usize,
-    ) -> Result<List, Error> {
-        self.collection(Some(name))
-    }
-    fn serialize_map(self, _: Option<usize>) -> Result<Map, Error> {
-        self.collection(None)
-    }
-    fn serialize_struct(self, _: &'static str, _: usize) -> Result<Map, Error> {
-        self.collection(None)
+        variant: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeTupleVariant, Error> {
+        self.target.variant(variant, Kind::List, len).map(Content)
     }
     fn serialize_struct_variant(
         self,
         _: &'static str,
         _: u32,
-        name: &'static str,
-        _: usize,
-    ) -> Result<Map, Error> {
-        self.collection(Some(name))
+        variant: &'static str,
+        len: usize,
+    ) -> Result<Self::SerializeStructVariant, Error> {
+        self.target.variant(variant, Kind::Map, len).map(Content)
     }
 }
 
-macro_rules! lists {
-    ($($trait:ident: $method:ident;)*) => {
-        $(impl $trait for List {
-            type Ok = Plain<'static>;
-            type Error = Error;
+/// Content of a collection that is not a map for serde
+pub(crate) struct Content<C>(C);
 
-            fn $method<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
-                self.content.push(self.serializer.content(value)?);
-                Ok(())
-            }
-            fn end(self) -> Result<Self::Ok, Error> {
-                variant(self.variant, Plain::list(self.content))
-            }
-        })*
-    };
-}
-lists! {
-    SerializeSeq: serialize_element;
-    SerializeTuple: serialize_element;
-    SerializeTupleStruct: serialize_field;
-    SerializeTupleVariant: serialize_field;
-}
+macro_rules! contents {
+    ($($trait:ident: $method:ident($($name:ident)?);)*) => {
+        $(impl<C: SerializeMap> $trait for Content<C> {
+            type Ok = C::Ok;
+            type Error = C::Error;
 
-macro_rules! structures {
-    ($($trait:ident)*) => {
-        $(impl $trait for Map {
-            type Ok = Plain<'static>;
-            type Error = Error;
-
-            fn serialize_field<T: Serialize + ?Sized>(
+            fn $method<T: Serialize + ?Sized>(
                 &mut self,
-                name: &'static str,
+                $($name: &'static str,)?
                 value: &T,
-            ) -> Result<(), Error> {
-                self.content.insert(name.into(), self.serializer.content(value)?);
-                Ok(())
+            ) -> Result<(), C::Error> {
+                $(self.0.serialize_key($name)?;)?
+                self.0.serialize_value(value)
             }
-            fn end(self) -> Result<Self::Ok, Error> {
-                variant(self.variant, Plain::Map(self.content))
+            fn end(self) -> Result<C::Ok, C::Error> {
+                self.0.end()
             }
         })*
     };
 }
-structures! { SerializeStruct SerializeStructVariant }
+contents! {
+    SerializeSeq: serialize_element();
+    SerializeTuple: serialize_element();
+    SerializeTupleStruct: serialize_field();
+    SerializeTupleVariant: serialize_field();
+    SerializeStruct: serialize_field(name);
+    SerializeStructVariant: serialize_field(name);
+}
 
-impl SerializeMap for Map {
-    type Ok = Plain<'static>;
-    type Error = Error;
+/// Target that gives the only value that is expected to a function
+pub(crate) struct Only<F>(pub(crate) F);
 
-    /// Terraform only has strings as keys
-    fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Error> {
-        self.key = match to_plain(key)? {
-            Plain::String(key) => key,
-            Plain::Int(key) => key.to_string().into(),
-            _ => return Err(Error::custom("the keys of a map must be strings")),
-        };
-        Ok(())
+const NOT_A_KEY: &str = "the keys of a map must be strings";
+
+impl<T, F: FnOnce(Scalar) -> Result<T, Error>> Target for Only<F> {
+    type Ok = T;
+    type Content = Impossible<T, Error>;
+
+    #[inline(always)]
+    fn scalar(self, value: Scalar) -> Result<T, Error> {
+        self.0(value)
     }
-    fn serialize_value<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
-        let key = std::mem::take(&mut self.key);
-        self.content.insert(key, self.serializer.content(value)?);
-        Ok(())
-    }
-    fn end(self) -> Result<Self::Ok, Error> {
-        Ok(Plain::Map(self.content))
-    }
+}
+
+/// Target that gives the key of a map to a function: Terraform only has strings
+pub(crate) fn key(write: impl FnOnce(&str) -> Result<(), Error>) -> Simple<impl Target<Ok = ()>> {
+    Simple::new(Only(|key: Scalar| match key {
+        Scalar::String(key) => write(key),
+        _ => Err(Error::custom(NOT_A_KEY)),
+    }))
 }

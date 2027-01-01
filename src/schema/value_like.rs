@@ -67,7 +67,8 @@ use crate::{AttributePath, Diagnostics, value::Value};
 /// A block whose type is a collection, like `Value<Vec<T>>`, can appear any number of times.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be used in a schema",
-    note = "structures derive `Schema`, and other types implement `ValueLike`"
+    note = "structures derive `Schema`, and other types implement `ValueLike`",
+    note = "the numbers that do not fit in 64 bits use `tf_provider::value::Number`"
 )]
 pub trait ValueLike {
     /// Terraform type of the value: one of the types of the module [`types`](super::types)

@@ -61,9 +61,7 @@ macro_rules! schema_integer {
     };
 }
 
-schema_integer!(
-    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
-);
+schema_integer!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
 
 impl ValueLike for StructEmpty {
     type Type = Struct<Self>;

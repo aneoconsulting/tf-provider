@@ -26,17 +26,19 @@ use std::{
 
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
-    de::{EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor},
+    de::{Error as _, MapAccess, Visitor, value::MapAccessDeserializer},
 };
+use serde_bytes::ByteBuf;
 
 use crate::{
     encoding::{
-        de::{AttributeOwned, Typed},
-        plain::{Plain, PlainVisitor, Type},
+        DYNAMIC_NAME,
+        de::AttributeOwned,
         raw,
-        ser::{DYNAMIC_NAME, to_plain_content},
+        read::{Borrow, NULL, decode_dynamic},
+        typing::{serialize_dynamic, with_type},
     },
-    schema::{AttributeLike, AttributeType, sealed::Type as _, shape::Shape},
+    schema::{AttributeLike, AttributeType, sealed::Type as _},
     value::ValueAny,
 };
 
@@ -78,6 +80,9 @@ use crate::{
 /// it keeps the type that was received with it.
 /// On the contrary, the type of a value that was received inside another one is only known by the outermost one,
 /// so it is lost if the value is moved out of it.
+///
+/// The type is only exchanged with Terraform. For any other use of serde, including the private states,
+/// a [`Dynamic`] is the same as its value: once it is decoded, it is like a [new](Dynamic::new) one.
 ///
 /// The type is encoded in JSON, whose depth is limited: a value nested over a few dozen levels cannot be decoded.
 #[derive(Clone, Default)]
@@ -148,83 +153,61 @@ impl<T: Hash> Hash for Dynamic<T> {
     }
 }
 
-impl<T: Serialize + AttributeLike> Dynamic<T> {
-    /// Serialize the value with its whole type, that contains the ones of the nested values like Terraform does
-    fn serialize_outermost<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::Error;
-        let value = to_plain_content(&self.value).map_err(S::Error::custom)?;
-        if self.ty.is_none() && matches!(value, Plain::Null | Plain::Unknown) {
-            return value.serialize(serializer);
-        }
-        let (ty, value) = T::Type::SHAPE
-            .resolve(value, self.ty.as_ref())
-            .map_err(S::Error::custom)?;
-        (Plain::from(&ty), value).serialize(serializer)
-    }
-}
-
 impl<T: Serialize + AttributeLike> Serialize for Dynamic<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        struct Content<'a, T>(&'a Dynamic<T>);
-        impl<T: Serialize + AttributeLike> Serialize for Content<'_, T> {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                if serializer.is_human_readable() {
-                    return self.0.serialize_outermost(serializer);
-                }
-                (
-                    Plain::from(self.0.ty.as_ref().unwrap_or(&AttributeType::Any)),
-                    &self.0.value,
-                )
-                    .serialize(serializer)
-            }
-        }
-        // The private states are not read by Terraform
         if !serializer.is_human_readable() {
-            return self.serialize_outermost(serializer);
+            return self.value.serialize(serializer);
         }
-        serializer.serialize_newtype_struct(DYNAMIC_NAME, &Content(self))
+        serializer.serialize_newtype_struct(DYNAMIC_NAME, &Recognized(self))
     }
 }
 
-impl<'de, T: Deserialize<'de> + AttributeLike> Dynamic<T> {
-    /// Decode a value sent with its type
-    fn from_plain<E: serde::de::Error>(value: Plain<'de>) -> Result<Self, E> {
-        let mut value = match value {
-            // `{"type": type, "value": value}` in JSON
-            Plain::Map(mut pair) => {
-                let mut field = |name| pair.remove(name).ok_or_else(|| E::missing_field(name));
-                let Type(ty) = Type::deserialize(field("type")?).map_err(E::custom)?;
-                Plain::Dynamic(ty, field("value")?.into())
+/// Dynamic value, whose serializer is not human readable if it is one of ours
+struct Recognized<'a, T>(&'a Dynamic<T>);
+
+impl<T: Serialize + AttributeLike> Serialize for Recognized<'_, T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            return self.0.value.serialize(serializer);
+        }
+        serializer.serialize_newtype_struct(DYNAMIC_NAME, &Content(self.0))
+    }
+}
+
+/// Dynamic value sent to Terraform, whose serializer is still not human readable if it is inside another one
+struct Content<'a, T>(&'a Dynamic<T>);
+
+impl<T: Serialize + AttributeLike> Serialize for Content<'_, T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Dynamic { value, ty } = self.0;
+        if serializer.is_human_readable() {
+            if ty.is_none() && value.residual().is_some() {
+                return value.serialize(serializer);
             }
-            value => value,
-        };
-        value.conform(&AttributeType::Any).map_err(E::custom)?;
-        let (ty, value) = match value {
-            Plain::Dynamic(ty, value) => {
-                // The nested values can be sent with their own type
-                let resolved = Shape::Untyped.resolve(*value, Some(&ty));
-                let (ty, mut value) = resolved.map_err(E::custom)?;
-                T::Type::SHAPE.complete(&mut value);
-                (Some(ty), value)
-            }
-            value => (None, value),
-        };
-        // The errors can only be reported on the whole attribute
-        let AttributeOwned::<T>(value) =
-            raw::decode(PhantomData, Typed::untyped(value)).map_err(|(path, message)| {
-                if path.steps.is_empty() {
-                    E::custom(message)
-                } else {
-                    E::custom(format_args!("{message}, at `{path}`"))
-                }
-            })?;
+            return serialize_dynamic(value, &T::Type::SHAPE, ty.as_ref(), serializer);
+        }
+        match ty {
+            Some(ty) => with_type(ty, value).serialize(serializer),
+            None => serializer.serialize_some(value),
+        }
+    }
+}
+
+impl<T: AttributeLike> Dynamic<T> {
+    fn read<'b, 'de, E>(data: &'b [u8], borrow: Borrow<'b, 'de>) -> Result<Self, E>
+    where
+        T: Deserialize<'de>,
+        E: serde::de::Error,
+    {
+        let (ty, AttributeOwned(value)) =
+            decode_dynamic(data, borrow, PhantomData).map_err(E::custom)?;
         Ok(Self { value, ty })
     }
 }
 
 impl<'de, T: Deserialize<'de> + AttributeLike> Deserialize<'de> for Dynamic<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(DynamicVisitor(PhantomData))
+        deserializer.deserialize_newtype_struct(DYNAMIC_NAME, DynamicVisitor(PhantomData))
     }
 }
 
@@ -237,27 +220,37 @@ impl<'de, T: Deserialize<'de> + AttributeLike> Visitor<'de> for DynamicVisitor<T
         f.write_str("a value with its type")
     }
 
-    /// The outer value has the type, and it has already been checked
-    fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
-        let (_, content) = data.variant::<String>()?;
-        let AttributeOwned::<T>(value) = content.newtype_variant()?;
+    /// The outer value has the type, and the other formats only have the value
+    fn visit_newtype_struct<D: Deserializer<'de>>(self, value: D) -> Result<Self::Value, D::Error> {
+        let AttributeOwned(value) = AttributeOwned::deserialize(value)?;
         Ok(Dynamic::new(value))
     }
 
+    fn visit_borrowed_bytes<E: serde::de::Error>(self, data: &'de [u8]) -> Result<Self::Value, E> {
+        Dynamic::read(data, Some)
+    }
+    fn visit_bytes<E: serde::de::Error>(self, data: &[u8]) -> Result<Self::Value, E> {
+        Dynamic::read(data, |_| None)
+    }
+
+    /// JSON of Terraform, unless it is null
+    fn visit_some<D: Deserializer<'de>>(self, value: D) -> Result<Self::Value, D::Error> {
+        value.deserialize_any(self)
+    }
     fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-        Dynamic::from_plain(Plain::Null)
+        self.visit_bytes(NULL)
     }
-    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
-        Dynamic::from_plain(Plain::Null)
-    }
-    fn visit_newtype_struct<D: Deserializer<'de>>(self, ext: D) -> Result<Self::Value, D::Error> {
-        Dynamic::from_plain(PlainVisitor.visit_newtype_struct(ext)?)
-    }
-    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-        Dynamic::from_plain(PlainVisitor.visit_seq(seq)?)
-    }
+    /// `{"value": value, "type": type}` in the JSON of Terraform
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-        Dynamic::from_plain(PlainVisitor.visit_map(map)?)
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Json {
+            r#type: serde_json::Value,
+            value: serde_json::Value,
+        }
+        let Json { r#type, value } = Json::deserialize(MapAccessDeserializer::new(map))?;
+        let typed = (ByteBuf::from(r#type.to_string()), value);
+        self.visit_bytes(&raw::to_vec(&typed).map_err(A::Error::custom)?)
     }
 }
 

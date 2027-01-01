@@ -17,7 +17,7 @@
 //! Decoding of what Terraform sends
 //!
 //! `0.1` is sent as a string, because no float is equal to it. The whole value is decoded through [`Typed`],
-//! that converts the strings if the Rust type requests a number.
+//! that converts the strings if the Rust type requests a number, and refuses the numbers that it cannot hold.
 //! The Terraform type of the attributes is only needed for the Rust types that accept anything.
 //!
 //! The null and unknown values are refused according to the schema, before the Rust type sees them.
@@ -27,12 +27,17 @@ use std::{fmt, marker::PhantomData};
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeSeed, EnumAccess, Error, MapAccess, SeqAccess, VariantAccess, Visitor},
+    forward_to_deserialize_any,
 };
 
-use crate::schema::{
-    AttributeLike, ValueLike,
-    sealed::{Type, Untyped},
-    shape::Shape,
+use super::{DYNAMIC_NAME, VALUE_NAME, read::Token};
+use crate::{
+    schema::{
+        AttributeLike, ValueLike,
+        sealed::{Type, Untyped},
+        shape::Shape,
+    },
+    value::number::is_number,
 };
 
 /// Decoding of an attribute from its type
@@ -49,6 +54,10 @@ pub(crate) fn decode<'de, Y: ValueLike + ?Sized, V: DeserializeSeed<'de>, D: Des
     seed: V,
     deserializer: D,
 ) -> Result<V::Value, D::Error> {
+    // The binary formats, like the private states, only depend on the Rust types
+    if !deserializer.is_human_readable() {
+        return seed.deserialize(deserializer);
+    }
     seed.deserialize(Typed::<Y, D>::new(deserializer))
 }
 
@@ -76,9 +85,10 @@ const ANY: u8 = 0;
 const NUMBER: u8 = 1;
 /// The large floats are seen as integers otherwise
 const FLOAT: u8 = 2;
-const TEXT: u8 = 3;
+const SINGLE: u8 = 3;
+const TEXT: u8 = 4;
 /// The content is the value itself, and not an unknown value
-const NEWTYPE: u8 = 4;
+const NEWTYPE: u8 = 5;
 
 impl<Y: ValueLike + ?Sized, I, const REQUESTED: u8> Typed<Y, I, REQUESTED> {
     pub(crate) fn new(inner: I) -> Self {
@@ -94,13 +104,6 @@ impl<Y: ValueLike + ?Sized, I, const REQUESTED: u8> Typed<Y, I, REQUESTED> {
         } else {
             Err(E::custom("the value is required"))
         }
-    }
-}
-
-impl<D> Typed<Untyped, D> {
-    /// Deserializer of a value whose Terraform type is not known
-    pub(crate) fn untyped(inner: D) -> Self {
-        Self::new(inner)
     }
 }
 
@@ -121,8 +124,7 @@ impl<'de, Y: ValueLike + ?Sized, D: Deserializer<'de>> Deserializer<'de> for Typ
 
     deserialize! {
         deserialize_any() => deserialize_any, ANY;
-        // Message Pack would refuse the other values without calling the visitor
-        deserialize_bool() => deserialize_any, ANY;
+        // JSON would refuse the numbers sent as text without calling the visitor
         deserialize_i8() => deserialize_any, NUMBER;
         deserialize_i16() => deserialize_any, NUMBER;
         deserialize_i32() => deserialize_any, NUMBER;
@@ -133,25 +135,41 @@ impl<'de, Y: ValueLike + ?Sized, D: Deserializer<'de>> Deserializer<'de> for Typ
         deserialize_u32() => deserialize_any, NUMBER;
         deserialize_u64() => deserialize_any, NUMBER;
         deserialize_u128() => deserialize_any, NUMBER;
-        deserialize_f32() => deserialize_any, FLOAT;
+        deserialize_f32() => deserialize_any, SINGLE;
         deserialize_f64() => deserialize_any, FLOAT;
-        deserialize_str() => deserialize_str, TEXT;
-        deserialize_string() => deserialize_string, TEXT;
-        deserialize_char() => deserialize_char, ANY;
         deserialize_bytes() => deserialize_bytes, ANY;
         deserialize_byte_buf() => deserialize_byte_buf, ANY;
         deserialize_option() => deserialize_option, ANY;
-        deserialize_unit() => deserialize_unit, ANY;
-        deserialize_unit_struct(name: &'static str) => deserialize_unit_struct, ANY;
-        deserialize_newtype_struct(name: &'static str) => deserialize_newtype_struct, NEWTYPE;
-        deserialize_seq() => deserialize_seq, ANY;
-        deserialize_tuple(len: usize) => deserialize_tuple, ANY;
-        deserialize_tuple_struct(name: &'static str, len: usize) => deserialize_tuple_struct, ANY;
-        deserialize_map() => deserialize_map, ANY;
         deserialize_struct(name: &'static str, fields: &'static [&'static str]) => deserialize_struct, ANY;
         deserialize_enum(name: &'static str, variants: &'static [&'static str]) => deserialize_enum, ANY;
         deserialize_identifier() => deserialize_identifier, ANY;
         deserialize_ignored_any() => deserialize_ignored_any, ANY;
+    }
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, D::Error> {
+        let visitor = Typed::<Y, V, NEWTYPE>::new(visitor);
+        if Y::Type::IS_JSON && matches!(name, DYNAMIC_NAME | VALUE_NAME) {
+            return self.inner.deserialize_option(visitor);
+        }
+        self.inner.deserialize_newtype_struct(name, visitor)
+    }
+    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
+        let visitor = Typed::<Y, V, TEXT>::new(visitor);
+        if matches!(Y::Type::SHAPE, Shape::Number) {
+            // Custom types can use the text of the numbers
+            return self.inner.deserialize_identifier(visitor);
+        }
+        self.inner.deserialize_str(visitor)
+    }
+    fn deserialize_string<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
+        self.deserialize_str(visitor)
+    }
+
+    forward_to_deserialize_any! {
+        bool char unit unit_struct seq tuple tuple_struct map
     }
 }
 
@@ -162,13 +180,15 @@ macro_rules! visit {
         })*
     };
 }
-macro_rules! visit_wide {
+/// The numbers must be the same once they are converted to the requested float
+macro_rules! visit_integer {
     ($($method:ident($ty:ty);)*) => {
         $(fn $method<E: Error>(self, value: $ty) -> Result<V::Value, E> {
-            if REQUESTED == FLOAT
-                && let Some(value) = exact_float(&value.to_string())
+            let integer = value as i128;
+            if (REQUESTED == FLOAT && integer as f64 as i128 != integer)
+                || (REQUESTED == SINGLE && integer as f32 as i128 != integer)
             {
-                return self.inner.visit_f64(value);
+                return Err(E::custom(inexact(&value.to_string())));
             }
             self.inner.$method(value)
         })*
@@ -177,33 +197,24 @@ macro_rules! visit_wide {
 macro_rules! visit_text {
     ($($method:ident($ty:ty);)*) => {
         $(fn $method<E: Error>(self, value: $ty) -> Result<V::Value, E> {
-            let is_number = const {
+            let is_requested = const {
                 match REQUESTED {
-                    NUMBER | FLOAT => true,
+                    NUMBER | FLOAT | SINGLE => true,
                     TEXT => false,
                     _ => matches!(Y::Type::SHAPE, Shape::Number),
                 }
             };
-            if !is_number {
+            if !is_requested {
                 return self.inner.$method(value);
             }
-            if let Ok(value) = value.parse() {
-                return self.inner.visit_i64(value);
-            }
-            if let Ok(value) = value.parse() {
-                return self.inner.visit_u64(value);
-            }
-            if let Ok(value) = value.parse() {
-                return self.visit_i128(value);
-            }
-            if let Ok(value) = value.parse() {
-                return self.visit_u128(value);
-            }
-            if let Some(value) = exact_float(&value) {
-                return self.inner.visit_f64(value);
+            match parse_number(&value) {
+                Some(Token::Int(value)) => return self.visit_i64(value),
+                Some(Token::Uint(value)) => return self.visit_u64(value),
+                Some(Token::Float(value)) if REQUESTED != NUMBER => return self.visit_f64(value),
+                _ => {}
             }
             // Custom types can support more numbers
-            let inexact = (REQUESTED == FLOAT && value.parse::<f64>().is_ok()).then(|| inexact(&value));
+            let inexact = (REQUESTED != ANY && is_number(&value)).then(|| inexact(&value));
             self.inner
                 .$method(value)
                 .map_err(|err| inexact.map_or(err, E::custom))
@@ -222,24 +233,19 @@ impl<'de, Y: ValueLike + ?Sized, V: Visitor<'de>, const REQUESTED: u8> Visitor<'
 
     visit! {
         visit_bool(bool);
-        visit_i8(i8);
-        visit_i16(i16);
-        visit_i32(i32);
-        visit_i64(i64);
-        visit_u8(u8);
-        visit_u16(u16);
-        visit_u32(u32);
-        visit_u64(u64);
-        visit_f32(f32);
-        visit_f64(f64);
-        visit_char(char);
         visit_bytes(&[u8]);
         visit_borrowed_bytes(&'de [u8]);
         visit_byte_buf(Vec<u8>);
     }
-    visit_wide! {
-        visit_i128(i128);
-        visit_u128(u128);
+    visit_integer! {
+        visit_i64(i64);
+        visit_u64(u64);
+    }
+    fn visit_f64<E: Error>(self, value: f64) -> Result<V::Value, E> {
+        if REQUESTED == SINGLE && f64::from(value as f32) != value {
+            return Err(E::custom(inexact(&value.to_string())));
+        }
+        self.inner.visit_f64(value)
     }
     visit_text! {
         visit_str(&str);
@@ -260,10 +266,13 @@ impl<'de, Y: ValueLike + ?Sized, V: Visitor<'de>, const REQUESTED: u8> Visitor<'
     }
     /// The unknown values are also seen as newtypes
     fn visit_newtype_struct<D: Deserializer<'de>>(self, content: D) -> Result<V::Value, D::Error> {
-        if !Y::UNKNOWN && REQUESTED != NEWTYPE {
+        if REQUESTED == NEWTYPE {
+            return self.inner.visit_newtype_struct(Typed::<Y, D>::new(content));
+        }
+        if !Y::UNKNOWN {
             return Err(D::Error::custom("the value is not known yet"));
         }
-        self.inner.visit_newtype_struct(Typed::<Y, D>::new(content))
+        self.inner.visit_newtype_struct(content)
     }
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<V::Value, A::Error> {
         self.inner.visit_seq(Elements::<Y, A>::new(seq))
@@ -382,14 +391,30 @@ impl<'de, Y: ValueLike + ?Sized, A: VariantAccess<'de>> VariantAccess<'de> for E
     }
 }
 
-/// Error for a number that would lose digits as a float
+/// Error for a number that would lose digits
 pub(crate) fn inexact(number: &str) -> String {
-    format!("the number {number} is too large, or too precise")
+    format!("the number {number} is too large, or too precise: the type `Number` supports it")
 }
 
-/// Float whose shortest representation is the given number
+/// Number that is sent as text, unless it would lose digits
+pub(crate) fn parse_number(text: &str) -> Option<Token<'static>> {
+    let integer = text.parse().map(Token::Int);
+    let integer = integer.or_else(|_| text.parse().map(Token::Uint));
+    integer.ok().or_else(|| exact_float(text).map(Token::Float))
+}
+
+/// Float that Terraform considers as equal to the given number
+///
+/// The integers are compared exactly, and the other numbers are equal if their shortest representation is the same.
 pub(crate) fn exact_float(text: &str) -> Option<f64> {
-    text.parse()
-        .ok()
-        .filter(|value: &f64| value.to_string() == text)
+    let value: f64 = text.parse().ok()?;
+    let same = if !text.contains('.') {
+        format!("{value:.0}") == text
+    } else if value.abs() >= 1e-5 {
+        // Much faster, but the other numbers would have an exponent
+        serde_json::to_string(&value).ok()? == text
+    } else {
+        value.to_string() == text
+    };
+    same.then_some(value)
 }

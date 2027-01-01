@@ -16,14 +16,13 @@
 
 //! Description of the types as values: the schema, and all the other rules, are computed from it
 
-use std::{any::type_name, borrow::Cow, collections::HashMap, marker::PhantomData, mem, ptr};
+use std::{any::type_name, borrow::Cow, marker::PhantomData, ptr};
 
 use super::{
     Attribute, AttributeConstraint, AttributeType, Block, Description, NestedBlock, ValueLike,
     sealed::Type,
     types::{AttributeInfo, FieldVisitor, StructType},
 };
-use crate::encoding::plain::Plain;
 
 /// Rust type: what its Terraform type does not give
 #[derive(Clone, Copy)]
@@ -287,131 +286,34 @@ impl Shape {
         })
     }
 
+    /// Type of all the values that are inside a dynamic one, if they cannot have different types
+    pub(crate) fn declared(&self) -> Option<AttributeType> {
+        self.plain_type(&mut Vec::new(), false).ok()
+    }
+
+    /// Shape of a value that is not null, without its dynamic wrapper
+    pub(crate) fn content(&'static self) -> &'static Self {
+        match self {
+            Self::Dynamic(ty) => ty.shape.content(),
+            _ => self,
+        }
+    }
+
+    /// Names and shapes of the attributes of a structure
+    pub(crate) fn fields(&self) -> Vec<(&'static str, &'static Self)> {
+        let mut fields = Vec::new();
+        if let Self::Structure(structure) = self {
+            (structure.fields)(&mut |field| fields.push((field.name, &field.value.shape)));
+        }
+        fields
+    }
+
     /// Shape of an element of a collection
-    fn element(&self, index: usize) -> &Self {
+    pub(crate) fn element(&self, index: usize) -> &'static Self {
         match self {
             Self::List(ty) | Self::Set(ty) | Self::Map(ty) => &ty.shape,
             Self::Tuple(types) => types.get(index).map_or(&Self::Untyped, |ty| &ty.shape),
             _ => &Self::Untyped,
-        }
-    }
-
-    /// Whole type of a value, that includes the ones of the nested values, and its representation for this type
-    pub(crate) fn resolve<'a>(
-        &self,
-        mut value: Plain<'a>,
-        received: Option<&AttributeType>,
-    ) -> Result<(AttributeType, Plain<'a>), String> {
-        let ty = self.type_of(&mut value, received);
-        value.conform(&ty)?;
-        Ok((ty, value))
-    }
-
-    /// Type of a value inside a dynamic one, given the type that was received at the same place
-    ///
-    /// A collection keeps the kind that was received if its elements allow it.
-    /// Otherwise, the type is the one of the schema, or it is inferred if the schema does not specify it.
-    fn type_of(&self, value: &mut Plain, received: Option<&AttributeType>) -> AttributeType {
-        use AttributeType::{Any, Bool, List, Map, Number, Object, Set, String, Tuple};
-
-        // The type of a value of another kind is not useful, nor the one of a tuple whose length has changed
-        let received = received.filter(|ty| match (&*value, ty) {
-            (Plain::List(list), Tuple(types)) => types.len() == list.len(),
-            (Plain::Null | Plain::Unknown | Plain::Dynamic(..), _)
-            | (Plain::List(_), List(_) | Set(_))
-            | (Plain::Map(_), Map(_) | Object(_)) => true,
-            _ => false,
-        });
-        let inferred = match (value, received) {
-            // A nested value that has its own type was not received there
-            (Plain::Dynamic(own, value), _) => {
-                let shape = match self {
-                    Self::Dynamic(ty) => &ty.shape,
-                    _ => &Self::Untyped,
-                };
-                return shape.type_of(value, if *own == Any { received } else { Some(own) });
-            }
-            (Plain::Null | Plain::Unknown, Some(ty)) => return ty.clone(),
-            (Plain::List(list), _) => {
-                let types = list.iter_mut().enumerate().map(|(i, value)| {
-                    let received = received.and_then(|ty| ty.element(i));
-                    self.element(i).type_of(value, received)
-                });
-                let types: Vec<_> = types.collect();
-                if let Some(ty) = received.and_then(|ty| ty.with_elements(&types)) {
-                    return ty;
-                }
-                Tuple(types)
-            }
-            (Plain::Map(map), _) => {
-                let attribute = |name: &str| received.and_then(|ty| ty.attribute(name));
-                let mut types = HashMap::new();
-                if let Self::Structure(structure) = self {
-                    // The missing attributes have been decoded as null
-                    map.retain(|name, value| {
-                        !matches!(value, Plain::Null)
-                            || received.is_none_or(
-                                |ty| matches!(ty, Object(types) if types.contains_key(&**name)),
-                            )
-                    });
-                    (structure.fields)(&mut |field| {
-                        if let Some(value) = map.get_mut(field.name) {
-                            let ty = field.value.shape.type_of(value, attribute(field.name));
-                            types.insert(field.name.to_string(), ty);
-                        }
-                    });
-                }
-                for (name, value) in map {
-                    types
-                        .entry(name.to_string())
-                        .or_insert_with(|| self.element(0).type_of(value, attribute(name)));
-                }
-                if let Some(ty) = received.and_then(|ty| ty.with_elements(types.values())) {
-                    return ty;
-                }
-                Object(types)
-            }
-            (Plain::Null | Plain::Unknown | Plain::Bytes(_), _) => Any,
-            (Plain::Bool(_), _) => Bool,
-            (Plain::Int(_) | Plain::Float(_), _) => Number,
-            (Plain::String(_), _) => String,
-        };
-        match received {
-            Some(Tuple(_) | Object(_)) => inferred,
-            _ => self.plain_type(&mut Vec::new(), false).unwrap_or(inferred),
-        }
-    }
-
-    /// Complete a value inside a dynamic one, as if Terraform knew the type of the attribute
-    ///
-    /// The missing attributes are null, and the nested dynamic values are marked, as their type is part of this one.
-    pub(crate) fn complete(&self, value: &mut Plain) {
-        match (self, value) {
-            (_, Plain::Null | Plain::Unknown) => {}
-            (Self::Dynamic(ty), value) => {
-                ty.shape.complete(value);
-                let content = mem::replace(value, Plain::Null);
-                *value = Plain::Dynamic(AttributeType::Any, content.into());
-            }
-            (Self::Structure(structure), Plain::Map(attributes)) => {
-                (structure.fields)(&mut |field| {
-                    let value = attributes
-                        .entry(Cow::Borrowed(field.name))
-                        .or_insert(Plain::Null);
-                    field.value.shape.complete(value);
-                });
-            }
-            (_, Plain::List(list)) => {
-                for (index, value) in list.iter_mut().enumerate() {
-                    self.element(index).complete(value);
-                }
-            }
-            (_, Plain::Map(map)) => {
-                for value in map.values_mut() {
-                    self.element(0).complete(value);
-                }
-            }
-            _ => {}
         }
     }
 }
