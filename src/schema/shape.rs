@@ -16,18 +16,19 @@
 
 //! Description of the types as values: the schema, and all the other rules, are computed from it
 
-use std::{any::type_name, collections::HashMap, marker::PhantomData, ptr};
+use std::{any::type_name, borrow::Cow, collections::HashMap, marker::PhantomData, mem, ptr};
 
 use super::{
     Attribute, AttributeConstraint, AttributeType, Block, Description, NestedBlock, ValueLike,
     sealed::Type,
     types::{AttributeInfo, FieldVisitor, StructType},
 };
+use crate::value::Plain;
 
 /// Rust type: what its Terraform type does not give
 #[derive(Clone, Copy)]
 pub struct Element {
-    shape: Shape,
+    pub(super) shape: Shape,
     nullable: bool,
     description: fn() -> Description,
 }
@@ -51,7 +52,10 @@ pub enum Shape {
     String,
     Number,
     Bool,
-    Dynamic,
+    /// The type is only known from the value
+    Untyped,
+    /// Value sent with its type
+    Dynamic(&'static Element),
     List(&'static Element),
     Set(&'static Element),
     Map(&'static Element),
@@ -106,6 +110,15 @@ impl Element {
     }
 }
 
+/// The names are not unique: the types declared in functions can have the same one
+///
+/// If the compiler merges the functions of two structures, their fields are the same.
+impl PartialEq for Structure {
+    fn eq(&self, other: &Self) -> bool {
+        ptr::fn_addr_eq(self.fields, other.fields)
+    }
+}
+
 impl Structure {
     pub(super) const fn new<T: StructType>(object: bool) -> Self {
         Self {
@@ -118,11 +131,8 @@ impl Structure {
     }
 
     fn visit(&self, parents: &mut Parents, mut visit: impl FnMut(&Field, &mut Parents)) {
-        // The names are not unique: the types declared in functions can have the same one.
-        // If the compiler merges two functions, their fields are the same, so the type is really recursive.
-        let same = |parent: &Self| ptr::fn_addr_eq(parent.fields, self.fields);
         assert!(
-            !parents.iter().any(same),
+            !parents.contains(self),
             "`{}` is recursive: a type that contains itself has no schema",
             (self.name)()
         );
@@ -133,6 +143,25 @@ impl Structure {
 }
 
 impl Shape {
+    /// Is there a value inside that must be sent with its type, the structures being ignored
+    pub(super) const fn has_dynamic(&self) -> bool {
+        match self {
+            Self::Dynamic(_) | Self::Untyped => true,
+            Self::List(ty) | Self::Set(ty) | Self::Map(ty) => ty.shape.has_dynamic(),
+            Self::Tuple(types) => {
+                let mut index = 0;
+                while index < types.len() {
+                    if types[index].shape.has_dynamic() {
+                        return true;
+                    }
+                    index += 1;
+                }
+                false
+            }
+            Self::String | Self::Number | Self::Bool | Self::Structure(_) => false,
+        }
+    }
+
     /// Schema of a structure
     pub(super) fn block(&self, description: Description, parents: &mut Parents) -> Block {
         let Self::Structure(structure) = self else {
@@ -177,7 +206,37 @@ impl Shape {
             Self::Structure(Structure { object: false, .. }) => {
                 nesting(content.block("".into(), parents).attributes)
             }
-            _ => self.plain_type(parents),
+            _ => {
+                self.check_plain(&mut Vec::new());
+                self.plain_type(parents)
+            }
+        }
+    }
+
+    /// Check that nothing is lost if Terraform only knows the names and the types of the attributes inside
+    ///
+    /// The structures already checked are given, as the ones inside a dynamic value can be recursive.
+    fn check_plain(&self, checked: &mut Vec<Structure>) {
+        match self {
+            Self::String | Self::Number | Self::Bool | Self::Untyped => {}
+            Self::Dynamic(ty) | Self::List(ty) | Self::Set(ty) | Self::Map(ty) => {
+                ty.shape.check_plain(checked);
+            }
+            Self::Tuple(types) => types.iter().for_each(|ty| ty.shape.check_plain(checked)),
+            Self::Structure(structure) if checked.contains(structure) => {}
+            Self::Structure(structure) => {
+                checked.push(*structure);
+                (structure.fields)(&mut |field| {
+                    use AttributeConstraint::{OptionalWriteOnly, RequiredWriteOnly};
+                    assert!(
+                        !field.attribute.as_ref().is_some_and(|info| info.sensitive
+                            || matches!(info.constraint, OptionalWriteOnly | RequiredWriteOnly)),
+                        "the attribute `{}` cannot be sensitive or write-only inside a tuple, an object, nested collections, or a dynamic value: specify it for the whole value",
+                        field.name
+                    );
+                    field.value.shape.check_plain(checked);
+                });
+            }
         }
     }
 
@@ -188,7 +247,10 @@ impl Shape {
             Self::String => AttributeType::String,
             Self::Number => AttributeType::Number,
             Self::Bool => AttributeType::Bool,
-            Self::Dynamic => AttributeType::Any,
+            Self::Untyped => {
+                panic!("`ValueAny` does not keep its type: use `Dynamic`, or specify the type")
+            }
+            Self::Dynamic(_) => AttributeType::Any,
             Self::List(ty) => AttributeType::List(plain(ty).into()),
             Self::Set(ty) => AttributeType::Set(plain(ty).into()),
             Self::Map(ty) => AttributeType::Map(plain(ty).into()),
@@ -196,17 +258,54 @@ impl Shape {
             Self::Structure(structure) => {
                 let mut types = HashMap::new();
                 structure.visit(parents, |field, parents| {
-                    use AttributeConstraint::{OptionalWriteOnly, RequiredWriteOnly};
-                    let name = field.name;
-                    assert!(
-                        !field.attribute.as_ref().is_some_and(|info| info.sensitive
-                            || matches!(info.constraint, OptionalWriteOnly | RequiredWriteOnly)),
-                        "the attribute `{name}` cannot be sensitive or write-only inside a tuple, an object, or nested collections: specify it for the whole value"
+                    types.insert(
+                        field.name.to_string(),
+                        field.value.shape.plain_type(parents),
                     );
-                    types.insert(name.to_string(), field.value.shape.plain_type(parents));
                 });
                 AttributeType::Object(types)
             }
+        }
+    }
+
+    /// Shape of an element of a collection
+    fn element(&self, index: usize) -> &Self {
+        match self {
+            Self::List(ty) | Self::Set(ty) | Self::Map(ty) => &ty.shape,
+            Self::Tuple(types) => types.get(index).map_or(&Self::Untyped, |ty| &ty.shape),
+            _ => &Self::Untyped,
+        }
+    }
+
+    /// Complete a value of type `ty` inside a dynamic one, as if Terraform knew the type of the attribute
+    ///
+    /// The missing attributes are null, and the nested dynamic values are sent with their type.
+    pub(crate) fn complete(&self, value: &mut Plain, ty: &AttributeType) {
+        match (self, value) {
+            // The content is completed when the nested value is decoded
+            (Self::Dynamic(_), value) if *ty != AttributeType::Any => {
+                let content = mem::replace(value, Plain::Null);
+                *value = Plain::Dynamic(ty.clone(), content.into());
+            }
+            (Self::Structure(structure), Plain::Map(attributes)) => {
+                (structure.fields)(&mut |field| {
+                    let value = attributes
+                        .entry(Cow::Borrowed(field.name))
+                        .or_insert(Plain::Null);
+                    field.value.shape.complete(value, ty.attribute(field.name));
+                });
+            }
+            (_, Plain::List(list)) => {
+                for (index, value) in list.iter_mut().enumerate() {
+                    self.element(index).complete(value, ty.element(index));
+                }
+            }
+            (_, Plain::Map(map)) => {
+                for (name, value) in map {
+                    self.element(0).complete(value, ty.attribute(name));
+                }
+            }
+            _ => {}
         }
     }
 }

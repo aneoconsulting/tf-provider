@@ -30,12 +30,13 @@ use serde::Serialize;
 
 use super::{
     AttributeLike, Description, ValueLike,
-    types::{Bool, Dynamic, FieldVisitor, List, Map, Number, Set, Struct, StructType},
+    sealed::Untyped,
+    types::{Bool, FieldVisitor, List, Map, Number, Set, Struct, StructType},
 };
 use crate::{
     AttributePath, Diagnostics,
     utils::tuple_sizes,
-    value::{MaybeUnknown, StructEmpty, Value, ValueAny},
+    value::{Dynamic, MaybeUnknown, StructEmpty, Value, ValueAny},
 };
 
 macro_rules! schema_type {
@@ -72,7 +73,7 @@ impl StructType for StructEmpty {
 }
 
 impl ValueLike for ValueAny {
-    type Type = Dynamic;
+    type Type = Untyped;
     const NULLABLE: bool = true;
 
     fn residual(&self) -> Option<Value<Infallible>> {
@@ -85,9 +86,9 @@ impl ValueLike for ValueAny {
 }
 
 macro_rules! schema_pointer {
-    ($([$($generics:tt)*] $ty:ty),* $(,)?) => {
+    ($([$($generics:tt)*] $ty:ty => $type:ty;)*) => {
         $(impl<T: ValueLike + $($generics)*> ValueLike for $ty {
-            type Type = T::Type;
+            type Type = $type;
             const NULLABLE: bool = T::NULLABLE;
 
             fn description() -> Description {
@@ -104,13 +105,13 @@ macro_rules! schema_pointer {
         })*
     };
 }
-
-schema_pointer!(
-    [?Sized] Box<T>,
-    [?Sized] Arc<T>,
-    [?Sized] &T,
-    [ToOwned + ?Sized] Cow<'_, T>,
-);
+schema_pointer! {
+    [?Sized] Box<T> => T::Type;
+    [?Sized] Arc<T> => T::Type;
+    [?Sized] &T => T::Type;
+    [ToOwned + ?Sized] Cow<'_, T> => T::Type;
+    [Sized] Dynamic<T> => Self;
+}
 
 macro_rules! schema_wrapper {
     ($($ty:ident: $nullable:expr, $value:path, { $($none:path => $residual:expr),* };)*) => {

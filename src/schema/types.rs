@@ -51,7 +51,7 @@
 //! | `map(T)`         | [`Map<T>`](Map)                        | `HashMap<String, T>`           |
 //! | `tuple([A, B])`  | [`Tuple<(A, B)>`](Tuple)               | `(A, B)`                       |
 //! | `object({ .. })` | [`Struct<T>`](Struct), [`Object<T>`](Object) | structure that derives `Schema` |
-//! | `dynamic`        | [`Dynamic`]                            | none                           |
+//! | `dynamic`        | [`Dynamic<T>`](Dynamic)                | `value::Dynamic<T>`            |
 //!
 //! `T` is either a type of this module, or a Rust type: `List<Number>` and `List<u16>` are the same for Terraform.
 //!
@@ -72,6 +72,15 @@ use crate::{AttributePath, Diagnostics};
 /// This is the usual [`String`](std::string::String) under another name: both can be used.
 pub type String = std::string::String;
 
+/// `dynamic` of Terraform: a value of any type, that is sent along with its type
+///
+/// To have such an attribute, use [`value::Dynamic`](crate::value::Dynamic) as the type of the field.
+///
+/// Here, it is only useful to implement [`ValueLike`] for a type that contains a `value::Dynamic`.
+/// The option `type` of the derive macro refuses it: a type of another crate does not send the type of its value.
+#[doc(inline)]
+pub use crate::value::Dynamic;
+
 /// `number` of Terraform: an integer, or a floating-point number
 pub struct Number;
 
@@ -79,9 +88,6 @@ pub struct Number;
 ///
 /// This is the usual [`bool`] under another name: both can be used.
 pub type Bool = bool;
-
-/// `dynamic` of Terraform: a value of any type, that is only known at runtime
-pub struct Dynamic;
 
 /// Structure `T` that only has attributes: it can be used as an attribute, or as a block
 pub struct Struct<T>(PhantomData<T>);
@@ -208,12 +214,12 @@ impl<S> FieldVisitor<'_, S> {
     ///
     /// #[derive(Schema)]
     /// struct Request {
-    ///     #[tf(optional, type = types::Dynamic)]
-    ///     body: serde_json::Value,
+    ///     #[tf(optional, type = types::Map<types::String>)]
+    ///     headers: serde_json::Value,
     /// }
     ///
-    /// let body = &Schema::of::<Request>().block.attributes["body"];
-    /// assert_eq!(body.attr_type, AttributeType::Any);
+    /// let headers = &Schema::of::<Request>().block.attributes["headers"];
+    /// assert_eq!(headers.attr_type, AttributeType::Map(AttributeType::String.into()));
     /// ```
     ///
     /// The Rust type must be serialized as the Terraform type: the library cannot check it.

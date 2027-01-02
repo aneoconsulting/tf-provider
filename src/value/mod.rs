@@ -18,9 +18,10 @@
 //!
 //! Any value sent by Terraform can be null or unknown, hence the wrapper [`Value`].
 //! The aliases [`ValueString`], [`ValueNumber`], [`ValueBool`], [`ValueList`], [`ValueSet`], and [`ValueMap`]
-//! cover the usual types of attributes, and [`ValueAny`] stores values whose type is not known in advance.
+//! cover the usual types of attributes, and [`Dynamic`] the attributes whose type is chosen by the user.
 
 pub(crate) mod de;
+mod dynamic;
 mod methods;
 
 use std::{
@@ -35,6 +36,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+pub use self::dynamic::Dynamic;
+pub(crate) use self::dynamic::Plain;
 use crate::utils::serde_unknown;
 
 /// Encode either a known value, a null value, or an unknown value as specified by the Terraform protocol.
@@ -110,7 +113,9 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for MaybeUnknown<T> {
 }
 
 /// Value whose type is not known in advance
-#[derive(Clone, PartialEq, Eq, Default, Serialize)]
+///
+/// It does not keep its type, so it cannot be used directly for a dynamic attribute: use [`Dynamic`] instead.
+#[derive(Clone, PartialEq, PartialOrd, Eq, Ord, Hash, Default, Serialize)]
 #[serde(untagged)]
 pub enum ValueAny {
     /// String
