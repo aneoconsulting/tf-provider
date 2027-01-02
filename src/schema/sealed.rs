@@ -80,6 +80,14 @@ pub trait AsStruct: Type {
     type Content;
 }
 
+/// Terraform type whose fields can be the arguments of a function
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be the arguments of a function",
+    note = "the arguments are the fields of a structure that derives `Schema`, and that has no blocks: Terraform requires their names, so a tuple cannot be used"
+)]
+#[expect(unnameable_types, reason = "sealed")]
+pub trait AsArguments: Type {}
+
 /// Tuple of Rust
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a tuple",
@@ -214,6 +222,8 @@ macro_rules! tuple_type {
 
 tuple_sizes!(tuple_type);
 
+impl<T: StructType<Type: NoBlocks>> AsArguments for Struct<T> {}
+
 impl AsAttribute for String {}
 impl AsAttribute for Number {}
 impl AsAttribute for Bool {}
@@ -250,6 +260,11 @@ pub const fn default_constraint<T: ValueLike>() -> AttributeConstraint {
     } else {
         AttributeConstraint::Required
     }
+}
+
+/// Is it a list, that can contain the variadic arguments of a function
+pub const fn is_list<T: ValueLike>() -> bool {
+    matches!(Of::<T>::ELEMENT.shape, Shape::List(_))
 }
 
 /// Is there a value inside that must be sent with its type

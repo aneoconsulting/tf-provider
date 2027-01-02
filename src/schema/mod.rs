@@ -34,6 +34,9 @@ use serde::{Serialize, ser::SerializeMap};
 
 use crate::tfplugin6;
 
+use sealed::AsArguments;
+use shape::Of;
+
 pub use tf_provider_derive::Schema;
 pub use value_like::{AttributeLike, BlockLike, ValueLike};
 
@@ -507,8 +510,8 @@ pub struct Parameter {
     pub allow_null: bool,
     /// Whether the parameter can be unknown or not
     ///
-    /// When enabled denotes that only wholly known
-    /// argument values will be passed to the provider. When disabled,
+    /// When enabled denotes that the argument can be unknown, or contain unknown values.
+    /// When disabled, only wholly known argument values will be passed to the provider:
     /// Terraform skips the function call entirely and assumes an unknown
     /// value result from the function.
     pub allow_unknown: bool,
@@ -575,6 +578,80 @@ impl Default for FunctionSchema {
             description: Description::plain(""),
             deprecated: Default::default(),
         }
+    }
+}
+
+impl FunctionSchema {
+    /// Schema of a function, deduced from its input and its output
+    ///
+    /// The input is a structure that derives [`Schema`](derive@Schema), and has no blocks.
+    /// Its fields are the arguments, in the same order. Its description is the one of the function.
+    /// A tuple cannot be used: Terraform requires the names of the arguments, and shows them in its messages.
+    ///
+    /// Only the summary has to be given:
+    ///
+    /// ```
+    /// use tf_provider::{Diagnostics, Function, schema::{FunctionSchema, Schema}};
+    ///
+    /// /// Join all the parts with a separator
+    /// #[derive(Schema)]
+    /// struct JoinArgs {
+    ///     /// Added between the parts
+    ///     separator: String,
+    ///     /// Parts to join
+    ///     #[tf(variadic)]
+    ///     parts: Vec<String>,
+    /// }
+    ///
+    /// struct Join;
+    ///
+    /// #[async_trait::async_trait]
+    /// impl Function for Join {
+    ///     type Input<'a> = JoinArgs;
+    ///     type Output<'a> = String;
+    ///
+    ///     fn schema(&self, _diags: &mut Diagnostics) -> Option<FunctionSchema> {
+    ///         Some(FunctionSchema::of::<Self::Input<'_>, Self::Output<'_>>("Join strings"))
+    ///     }
+    ///
+    ///     async fn call<'a>(&self, _diags: &mut Diagnostics, args: JoinArgs) -> Option<String> {
+    ///         Some(args.parts.join(&args.separator))
+    ///     }
+    /// }
+    ///
+    /// let schema = Join.schema(&mut Diagnostics::default()).unwrap();
+    /// assert_eq!(schema.summary, "Join strings");
+    /// assert_eq!(schema.parameters[0].name, "separator");
+    /// assert_eq!(schema.variadic.unwrap().name, "parts");
+    /// ```
+    ///
+    /// The type of a field tells which values are accepted, like for the attributes:
+    ///
+    /// | Type              | Null    | Unknown                    |
+    /// |-------------------|---------|----------------------------|
+    /// | `T`               | refused | the function is not called |
+    /// | `MaybeUnknown<T>` | refused | accepted                   |
+    /// | `Value<T>`        | allowed | accepted                   |
+    /// | `Option<T>`       | allowed | the function is not called |
+    ///
+    /// If the function is not called, its result is unknown.
+    /// This is also the case if a value is unknown inside an argument, unless everything inside can be unknown:
+    /// `Value<Vec<Value<String>>>` accepts it, but not `Value<Vec<String>>`.
+    ///
+    /// The option `variadic` is for the last field, which is a [`Vec`] that contains all the remaining arguments.
+    /// It has no effect if the structure is used as an attribute, or as a block: the field is a list.
+    ///
+    /// # Panics
+    ///
+    /// If an argument has an option that only makes sense for an attribute, like `computed` or `sensitive`.
+    pub fn of<I: ValueLike<Type: AsArguments>, O: AttributeLike>(summary: impl ToString) -> Self {
+        const {
+            assert!(
+                !I::NULLABLE && !I::UNKNOWN,
+                "the arguments of a function are always present: use the structure without a wrapper"
+            );
+        }
+        Of::<I>::ELEMENT.function(summary.to_string(), &Of::<O>::ELEMENT)
     }
 }
 

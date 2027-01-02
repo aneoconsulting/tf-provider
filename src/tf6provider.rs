@@ -424,11 +424,12 @@ impl tf::provider_server::Provider for Arc<Server> {
         request: tonic::Request<tf::call_function::Request>,
     ) -> Reply<tf::call_function::Response> {
         handle(request, async |diags, request| {
-            let (function, _) = self.functions.get(diags, &request.name)?;
+            let (function, schema) = self.functions.get(diags, &request.name)?;
             let arguments = request.arguments.into_iter().map(Into::into).collect();
-            let result = function.call(diags, arguments).await?;
+            let result = function.call(diags, arguments).await;
+            schema.locate_arguments(diags);
             Some(tf::call_function::Response {
-                result: Some(result.into()),
+                result: Some(result?.into()),
                 error: None,
             })
         })
@@ -449,10 +450,13 @@ mod tests {
     use std::collections::HashMap;
 
     use async_trait::async_trait;
+    use serde::{Deserialize, Serialize};
 
     use super::{tf::provider_server::Provider as _, *};
     use crate::{
-        AttributePath, DynamicProvider, DynamicResource, Provider, Resource, map, schema::Schema,
+        AttributePath, DynamicFunction, DynamicProvider, DynamicResource, Function, Provider,
+        Resource, map,
+        schema::{FunctionSchema, Schema, ValueLike, types::Number},
         value::ValueEmpty,
     };
 
@@ -564,6 +568,54 @@ mod tests {
         ) -> Option<HashMap<String, Box<dyn DynamicResource>>> {
             Some(map! { "resource" => TestResource })
         }
+        fn get_functions(
+            &self,
+            _diags: &mut Diagnostics,
+        ) -> Option<HashMap<String, Box<dyn DynamicFunction>>> {
+            Some(map! { "check" => Check })
+        }
+    }
+
+    /// Validates its arguments
+    struct Check;
+
+    #[derive(Schema)]
+    struct CheckArgs {
+        first: i64,
+        #[tf(rename = "other")]
+        ports: Vec<Port>,
+        #[tf(variadic, validate = not_empty)]
+        rest: Vec<Port>,
+    }
+    #[derive(Serialize, Deserialize)]
+    struct Port(u16);
+
+    impl ValueLike for Port {
+        type Type = Number;
+        fn validate(&self, diags: &mut Diagnostics, path: AttributePath) {
+            if self.0 == 0 {
+                diags.error_short("zero", path);
+            }
+        }
+    }
+    fn not_empty(rest: &[Port], diags: &mut Diagnostics, path: AttributePath) {
+        if rest.is_empty() {
+            diags.error_short("empty", path);
+        }
+    }
+
+    #[async_trait]
+    impl Function for Check {
+        type Input<'a> = CheckArgs;
+        type Output<'a> = i64;
+
+        fn schema(&self, _diags: &mut Diagnostics) -> Option<FunctionSchema> {
+            Some(FunctionSchema::of::<CheckArgs, i64>("Check"))
+        }
+        async fn call<'a>(&self, diags: &mut Diagnostics, args: CheckArgs) -> Option<i64> {
+            args.validate(diags, AttributePath::root());
+            Some(args.first)
+        }
     }
 
     fn block_on(test: impl Future<Output = ()>) {
@@ -634,6 +686,34 @@ mod tests {
             let planned = server.plan_resource_change(tonic::Request::new(request));
             let diags = planned.await.unwrap().into_inner().diagnostics;
             assert_eq!(errors(diags), ["Internal error"]);
+        });
+    }
+
+    /// Terraform only knows the positions of the arguments, not their names
+    #[test]
+    fn function_errors() {
+        let server = Arc::new(Server::new("test".into(), TestProvider.into()));
+        let error = async |arguments: &[&str]| {
+            let arguments = arguments.iter().map(|json| RawValue::Json((*json).into()));
+            let request = tf::call_function::Request {
+                name: "check".into(),
+                arguments: arguments.map(Into::into).collect(),
+            };
+            let response = server.call_function(tonic::Request::new(request));
+            let error = response.await.unwrap().into_inner().error;
+            error.map(|error| (error.function_argument, error.text))
+        };
+        let expected = |index, text: &str| Some((index, text.to_string()));
+        block_on(async {
+            assert_eq!(error(&["1", "[2]", "3"]).await, None);
+            let inside = expected(Some(1), "in `[1]`: zero");
+            assert_eq!(error(&["1", "[2, 0]", "3"]).await, inside);
+            let variadic = expected(Some(3), "zero");
+            assert_eq!(error(&["1", "[]", "3", "0"]).await, variadic);
+            // Terraform still gives the name of the argument
+            assert_eq!(error(&["1", "[]"]).await, expected(Some(2), "empty"));
+            let both = "Argument #2: in `[0]`: zero\nArgument #3: zero";
+            assert_eq!(error(&["1", "[0]", "0"]).await, expected(None, both));
         });
     }
 }

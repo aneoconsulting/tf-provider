@@ -280,6 +280,10 @@ pub struct AttributeInfo {
     pub sensitive: bool,
     /// Is the attribute deprecated
     pub deprecated: bool,
+    /// Does it contain all the remaining arguments when the structure is the input of a function
+    ///
+    /// It must be the last field, and a list. Otherwise, it is an attribute like the others.
+    pub variadic: bool,
 }
 
 impl AttributeInfo {
@@ -291,6 +295,7 @@ impl AttributeInfo {
             description: "",
             sensitive: false,
             deprecated: false,
+            variadic: false,
         }
     }
 }

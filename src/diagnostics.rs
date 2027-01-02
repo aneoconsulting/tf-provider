@@ -297,12 +297,14 @@ impl From<Diagnostics> for Option<tfplugin6::FunctionError> {
         if diags.errors.is_empty() && diags.warnings.is_empty() {
             return None;
         }
-        fn argument(diag: &Diagnostic) -> Option<i64> {
-            match diag.attribute.steps[..] {
-                [AttributePathStep::Index(index)] => Some(index),
-                _ => None,
+        /// Index of the argument, and where the error is inside
+        fn locate(diag: &Diagnostic) -> (Option<i64>, &[AttributePathStep]) {
+            match &diag.attribute.steps[..] {
+                [AttributePathStep::Index(index), inside @ ..] => (Some(*index), inside),
+                path => (None, path),
             }
         }
+        let argument = |diag| locate(diag).0;
         // Argument shared by all the diagnostics, if any
         let mut arguments = diags.errors.iter().chain(&diags.warnings).map(argument);
         let shared = arguments.next().flatten();
@@ -319,15 +321,23 @@ impl From<Diagnostics> for Option<tfplugin6::FunctionError> {
         let errors = diags.errors.iter().map(|diag| (error, diag));
         let warnings = diags.warnings.iter().map(|diag| ("Warning: ", diag));
         let messages = errors.chain(warnings).map(|(severity, diag)| {
-            let argument = match argument(diag) {
+            let (argument, inside) = locate(diag);
+            let argument = match argument {
                 Some(index) if shared.is_none() => format!("Argument #{}: ", index + 1),
                 _ => String::new(),
+            };
+            let inside = match inside {
+                [] => String::new(),
+                steps => {
+                    let steps = steps.to_vec();
+                    format!("in `{}`: ", AttributePath { steps })
+                }
             };
             let detail = match &*diag.detail {
                 "" => String::new(),
                 detail => format!("\n  {detail}"),
             };
-            format!("{severity}{argument}{}{detail}", diag.summary)
+            format!("{severity}{argument}{inside}{}{detail}", diag.summary)
         });
         Some(tfplugin6::FunctionError {
             text: messages.collect::<Vec<_>>().join("\n"),

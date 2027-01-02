@@ -544,12 +544,12 @@ fn foreign_types() {
     #[derive(Serialize, Deserialize)]
     struct Wrapper(String);
     #[derive(Serialize, Deserialize)]
-    struct ForeignSeed {}
+    struct NoWrapper {}
     type Alias = Value<Wrapper>;
 
     check_null_and_unknown! {
         #[tf(required, type = String)] Wrapper => REQUIRED, UNKNOWN;
-        #[tf(required, type = Map<String>)] ForeignSeed => REQUIRED, UNKNOWN;
+        #[tf(required, type = Map<String>)] NoWrapper => REQUIRED, UNKNOWN;
         #[tf(required, type = String)] MaybeUnknown<Wrapper> => REQUIRED, "";
         #[tf(required, type = String)] Value<Wrapper> => "", "";
         #[tf(optional, type = String)] Value<Wrapper> => "", "";
@@ -1588,6 +1588,187 @@ fn inexact_numbers() {
             assert_eq!(diag.attribute, AttributePath::new("x"));
         }
     }
+}
+
+/// The schema of a function is deduced from its input and its output
+#[test]
+fn function() {
+    use crate::schema::{FunctionSchema, Parameter, Type};
+
+    /// Of the function
+    #[derive(Schema)]
+    #[tf(deprecated)]
+    struct Args {
+        /// Of the argument
+        plain: Vec<String>,
+        #[tf(rename = "other")]
+        option: Option<i64>,
+        required: MaybeUnknown<Vec<Value<bool>>>,
+        /// Its elements cannot be unknown
+        value: Value<Vec<i64>>,
+        #[tf(required)]
+        never_null: Value<ValueList<ValueString<'static>>>,
+        object: Value<Inner>,
+        partial: Value<Partial>,
+        dynamic: Dynamic,
+        #[tf(optional, type = types::Map<types::String>)]
+        foreign: serde_json::Value,
+        #[tf(variadic)]
+        rest: Vec<Value<(Value<String>, Value<f64>)>>,
+    }
+    #[derive(Schema)]
+    struct Inner {
+        a: Value<i64>,
+    }
+    #[derive(Schema)]
+    struct Partial {
+        a: Value<i64>,
+        b: Option<i64>,
+    }
+    #[derive(Schema)]
+    struct Empty {}
+
+    let object = |names: &[&str]| {
+        let types = names.iter().map(|name| (name.to_string(), Type::Number));
+        Type::Object(types.collect())
+    };
+    let parameter = |name: &str, param_type, allow_null, allow_unknown| Parameter {
+        name: name.into(),
+        param_type,
+        allow_null,
+        allow_unknown,
+        description: Description::markdown(""),
+    };
+    let list = |ty| Type::List(Box::new(ty));
+    let mut parameters = vec![
+        parameter("plain", list(Type::String), false, false),
+        parameter("other", Type::Number, true, false),
+        parameter("required", list(Type::Bool), false, true),
+        parameter("value", list(Type::Number), true, false),
+        parameter("never_null", list(Type::String), false, true),
+        parameter("object", object(&["a"]), true, true),
+        parameter("partial", object(&["a", "b"]), true, false),
+        parameter("dynamic", Type::Any, true, true),
+        parameter("foreign", Type::Map(Type::String.into()), true, false),
+    ];
+    parameters[0].description = Description::markdown("Of the argument");
+    parameters[3].description = Description::markdown("Its elements cannot be unknown");
+    let rest = Type::Tuple(vec![Type::String, Type::Number]);
+
+    let expected = FunctionSchema {
+        parameters,
+        variadic: Some(parameter("rest", rest, true, true)),
+        return_type: object(&["a"]),
+        summary: "Summary".into(),
+        description: Description::markdown("Of the function"),
+        deprecated: Some(String::new()),
+    };
+    assert_eq!(FunctionSchema::of::<Args, Inner>("Summary"), expected);
+
+    let expected = FunctionSchema {
+        return_type: Type::Any,
+        description: Description::markdown(""),
+        ..Default::default()
+    };
+    assert_eq!(FunctionSchema::of::<Empty, Dynamic>(""), expected);
+}
+
+#[test]
+#[should_panic(expected = "the argument `secret` can only be required, or optional")]
+fn function_argument_options() {
+    #[derive(Schema)]
+    struct Args {
+        #[tf(sensitive)]
+        secret: String,
+    }
+    crate::schema::FunctionSchema::of::<Args, bool>("");
+}
+
+/// The structures can only be read from a sequence when they are the arguments of a function
+#[test]
+fn structure_from_sequence() {
+    #[derive(Schema)]
+    struct Inner {
+        field: i64,
+    }
+    #[derive(Schema)]
+    struct State<T> {
+        field: T,
+    }
+    fn error<T: AttributeLike + DeserializeOwned>(field: serde_json::Value) -> String {
+        let raw = RawValue::Json(json!({ "field": field }).to_string().into());
+        let mut diags = Diagnostics::default();
+        assert!(raw.deserialize::<State<T>>(&mut diags).is_none());
+        diags.errors.remove(0).summary.into_owned()
+    }
+
+    let refused = "invalid type: sequence, expected an object";
+    assert!(error::<Inner>(json!([1])).starts_with(refused));
+    assert!(error::<Value<Vec<Inner>>>(json!([[1]])).starts_with(refused));
+    let dynamic = json!({ "type": ["tuple", ["number"]], "value": [1] });
+    assert!(error::<Dynamic<Value<Inner>>>(dynamic).starts_with(refused));
+}
+
+/// The option `variadic` has no effect on the attributes, and accepts the other options
+#[test]
+fn variadic_attribute() {
+    #[derive(Serialize, Deserialize, PartialEq, Debug)]
+    struct Foreign(String);
+    #[derive(Schema, PartialEq, Debug)]
+    struct Args {
+        first: i64,
+        #[tf(optional, type = types::List<types::String>, variadic)]
+        rest: Value<Vec<Value<Foreign>>>,
+    }
+    #[derive(Schema, PartialEq, Debug)]
+    struct State {
+        args: Args,
+        #[tf(block)]
+        block: Vec<Args>,
+        #[tf(variadic)]
+        list: Vec<i64>,
+    }
+
+    let block = Schema::of::<State>().block;
+    let AttributeType::AttributeSingle(args) = &block.attributes["args"].attr_type else {
+        panic!("not a structure");
+    };
+    let list = AttributeType::List(AttributeType::String.into());
+    assert_eq!(args["rest"].attr_type, list);
+
+    let args = |rest| Args { first: 1, rest };
+    let foreign = Value::Value(Foreign("a".into()));
+    let state = State {
+        args: args(Value::Value(vec![foreign, Value::Null])),
+        block: vec![args(Value::Null)],
+        list: vec![2, 3],
+    };
+    let mut diags = Diagnostics::default();
+    let raw = RawValue::serialize(&mut diags, &state).unwrap();
+    assert_eq!(raw.deserialize(&mut diags), Some(state));
+
+    let variadic = crate::schema::FunctionSchema::of::<Args, bool>("").variadic;
+    assert_eq!(variadic.unwrap().param_type, crate::schema::Type::String);
+}
+
+#[test]
+#[should_panic(expected = "only the last argument can be variadic")]
+fn variadic_not_last() {
+    struct Args;
+    impl ValueLike for Args {
+        type Type = types::Struct<Self>;
+    }
+    impl StructType for Args {
+        fn fields(visitor: FieldVisitor<Self>) {
+            let mut info = AttributeInfo::new("rest", AttributeConstraint::Required);
+            info.variadic = true;
+            let last = AttributeInfo::new("last", AttributeConstraint::Required);
+            visitor
+                .typed::<types::List<types::String>>(info)
+                .typed::<types::Bool>(last);
+        }
+    }
+    crate::schema::FunctionSchema::of::<Args, bool>("");
 }
 
 /// The private states are in plain Message Pack, without the rules of Terraform

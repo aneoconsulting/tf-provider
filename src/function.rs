@@ -18,7 +18,12 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize, de, forward_to_deserialize_any};
 
-use crate::{Diagnostics, encoding::raw::RawValue, schema::FunctionSchema};
+use crate::{
+    Diagnostics,
+    attribute_path::{AttributePath, AttributePathStep},
+    encoding::raw::RawValue,
+    schema::FunctionSchema,
+};
 
 #[async_trait]
 /// Trait for implementing a function with automatic serialization/deserialization
@@ -28,6 +33,9 @@ pub trait Function: Send + Sync {
     /// Function Input
     ///
     /// The input will be automatically serialized/deserialized at the border of the request.
+    /// The arguments are the fields of a structure, or the elements of a tuple or a [`Vec`].
+    ///
+    /// The schema can be deduced from a structure that derives `Schema`, see [`FunctionSchema::of`].
     type Input<'a>: Deserialize<'a> + Send;
 
     /// Function Output
@@ -61,6 +69,9 @@ pub trait Function: Send + Sync {
     ///
     /// The protocol cannot carry warnings for functions:
     /// a warning in diagnostics makes the call fail, even if there is no error.
+    ///
+    /// The path of a diagnostic starts with the argument: either its index, or its name in the schema.
+    /// The input can thus be validated in this function with [`ValueLike::validate`](crate::schema::ValueLike::validate).
     async fn call<'a>(
         &self,
         diags: &mut Diagnostics,
@@ -130,8 +141,8 @@ impl<T: Function> DynamicFunction for T {
                 diags.root_error("Provider Bug: Unsupported format", "This is a provider bug.\nThe input type is not a struct, a vec, or a tuple.\nTherefore, it can not be parsed as a list of arguments.");
                 None
             }
-            Err(DecoderError::Argument(index, msg)) => {
-                diags.function_error(index as i64, msg);
+            Err(DecoderError::Argument(path, msg)) => {
+                diags.error_short(msg, path);
                 None
             }
             Err(DecoderError::Custom(msg)) => {
@@ -148,16 +159,45 @@ impl<T: Function + 'static> From<T> for Box<dyn DynamicFunction> {
     }
 }
 
+impl FunctionSchema {
+    /// Replace the names of the arguments by their positions, as Terraform only knows the latter
+    ///
+    /// The names come from the validation of the input.
+    pub(crate) fn locate_arguments(&self, diags: &mut Diagnostics) {
+        use AttributePathStep::{Attribute, Index};
+
+        for diag in diags.errors.iter_mut().chain(&mut diags.warnings) {
+            let steps = &mut diag.attribute.steps;
+            let Some(Attribute(name)) = steps.first() else {
+                continue;
+            };
+            let mut parameters = self.parameters.iter().chain(&self.variadic);
+            let Some(position) = parameters.position(|param| param.name == *name) else {
+                continue;
+            };
+            let mut index = position as i64;
+            // Each element of the variadic argument is an argument
+            if position == self.parameters.len()
+                && let Some(Index(element)) = steps.get(1)
+            {
+                index += element;
+                steps.remove(1);
+            }
+            steps[0] = Index(index);
+        }
+    }
+}
+
 struct Decoder<'de> {
     params: &'de [RawValue],
     index: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum DecoderError {
     /// The input type is not a list of arguments
     UnsupportedFormat,
-    Argument(usize, String),
+    Argument(AttributePath, String),
     Custom(String),
 }
 
@@ -229,7 +269,11 @@ impl<'de> de::SeqAccess<'de> for Decoder<'de> {
         self.params = params;
         match param.decode(seed) {
             Ok(value) => Ok(Some(value)),
-            Err((_, message)) => Err(DecoderError::Argument(index, message)),
+            Err((path, message)) => {
+                let mut argument = AttributePath::function_argument(index as i64);
+                argument.add_steps(path);
+                Err(DecoderError::Argument(argument, message))
+            }
         }
     }
 
@@ -241,11 +285,16 @@ impl<'de> de::SeqAccess<'de> for Decoder<'de> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schema::Schema;
 
     fn decode<'a, T: Deserialize<'a>>(params: &'a [RawValue]) -> (Result<T, DecoderError>, usize) {
         let mut decoder = Decoder { params, index: 0 };
         let result = T::deserialize(&mut decoder);
         (result, decoder.params.len())
+    }
+
+    fn argument(index: i64) -> AttributePath {
+        AttributePath::function_argument(index)
     }
 
     #[test]
@@ -294,15 +343,24 @@ mod tests {
         let error = |params: &[RawValue]| decode::<(i64, i64)>(params).0.unwrap_err();
         assert!(matches!(
             error(&[json("1"), json("2 3")]),
-            DecoderError::Argument(1, message) if message.starts_with("trailing characters")
+            DecoderError::Argument(path, message)
+                if path == argument(1) && message.starts_with("trailing characters")
         ));
         assert!(matches!(
             error(&[json("null"), json("2")]),
-            DecoderError::Argument(0, message) if message.starts_with("invalid type: null")
+            DecoderError::Argument(path, message)
+                if path == argument(0) && message.starts_with("invalid type: null")
         ));
         assert!(matches!(
             error(&[json("1")]),
             DecoderError::Custom(message) if message.starts_with("invalid length 1")
+        ));
+
+        let error = decode::<(Vec<Vec<i64>>,)>(&[json("[[1], [2, null]]")]).0;
+        assert!(matches!(
+            error.unwrap_err(),
+            DecoderError::Argument(path, message)
+                if path == argument(0).index(1).index(1) && message.starts_with("invalid type: null")
         ));
     }
 
@@ -313,5 +371,60 @@ mod tests {
         assert!(unsupported(decode::<i64>(&params).0.unwrap_err()));
         assert!(unsupported(decode::<Option<i64>>(&params).0.unwrap_err()));
         assert!(decode::<Vec<i64>>(&params).0.is_ok());
+    }
+
+    /// The structures that derive `Schema` receive the arguments by position
+    #[test]
+    fn derived_structures() {
+        #[derive(Schema, PartialEq, Debug)]
+        struct Two {
+            #[tf(rename = "first")]
+            a: i64,
+            b: Option<i64>,
+        }
+        #[derive(Schema, PartialEq, Debug)]
+        struct Rest<'a> {
+            a: i64,
+            #[tf(variadic)]
+            rest: Vec<Option<&'a str>>,
+        }
+        #[derive(Schema, PartialEq, Debug)]
+        struct Empty {}
+        /// The aliases of serde are not arguments
+        #[derive(Deserialize, PartialEq, Debug)]
+        struct Aliased {
+            #[serde(alias = "c")]
+            a: i64,
+            b: i64,
+        }
+
+        let args = |list: &[&str]| -> Vec<_> {
+            let list = list.iter();
+            list.map(|json| RawValue::Json((*json).into())).collect()
+        };
+        let one = args(&["1"]);
+        let two = args(&["1", "null"]);
+        let more = args(&["1", "null", "\"a\""]);
+
+        assert_eq!(decode(&two), (Ok(Two { a: 1, b: None }), 0));
+        assert_eq!(decode(&more), (Ok(Two { a: 1, b: None }), 1));
+        assert_eq!(decode(&[]), (Ok(Empty {}), 0));
+        assert_eq!(decode(&one), (Ok(Empty {}), 1));
+        assert_eq!(decode(&args(&["1", "2"])), (Ok(Aliased { a: 1, b: 2 }), 0));
+
+        let rest = |rest| (Ok(Rest { a: 1, rest }), 0);
+        assert_eq!(decode(&one), rest(vec![]));
+        assert_eq!(decode(&more), rest(vec![None, Some("a")]));
+
+        let missing = DecoderError::Custom("missing field `b`".into());
+        assert_eq!(decode::<Two>(&one).0, Err(missing));
+        let path = |error| match error {
+            DecoderError::Argument(path, _) => Some(path),
+            _ => None,
+        };
+        let error = decode::<Two>(&args(&["null", "1"])).0.unwrap_err();
+        assert_eq!(path(error), Some(argument(0)));
+        let error = decode::<Rest>(&args(&["1", "\"a\"", "2"])).0.unwrap_err();
+        assert_eq!(path(error), Some(argument(2)));
     }
 }

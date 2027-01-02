@@ -16,10 +16,11 @@
 
 //! Description of the types as values: the schema, and all the other rules, are computed from it
 
-use std::{any::type_name, borrow::Cow, marker::PhantomData, ptr};
+use std::{any::type_name, borrow::Cow, collections::HashMap, marker::PhantomData, ptr};
 
 use super::{
-    Attribute, AttributeConstraint, AttributeType, Block, Description, NestedBlock, ValueLike,
+    Attribute, AttributeConstraint, AttributeType, Block, Description, FunctionSchema, NestedBlock,
+    Parameter, Type as FunctionType, ValueLike,
     sealed::Type,
     types::{AttributeInfo, FieldVisitor, StructType},
 };
@@ -29,6 +30,7 @@ use super::{
 pub struct Element {
     pub(super) shape: Shape,
     nullable: bool,
+    unknown: bool,
     description: fn() -> Description,
 }
 
@@ -39,6 +41,7 @@ impl<T: ValueLike + ?Sized> Of<T> {
     pub(super) const ELEMENT: Element = Element {
         shape: T::Type::SHAPE,
         nullable: T::NULLABLE,
+        unknown: T::UNKNOWN,
         description: T::description,
     };
 }
@@ -85,6 +88,8 @@ pub struct Field {
     pub(super) value: &'static Element,
 }
 
+const UNTYPED: &str = "`ValueAny` does not keep its type: use `Dynamic`, or specify the type";
+
 /// Structures that contain the one being visited
 type Parents = Vec<Structure>;
 
@@ -106,6 +111,93 @@ impl Element {
             shape => (NestedBlock::Single, shape),
         };
         nesting(content.block(description, parents))
+    }
+}
+
+/// Schema of a function
+impl Element {
+    /// Can the value be unknown, along with everything inside
+    ///
+    /// Terraform does not make the difference: if one of them cannot be unknown,
+    /// the function must not be called, instead of failing.
+    fn accepts_unknown(&self, checked: &mut Vec<Structure>) -> bool {
+        self.unknown
+            && match &self.shape {
+                Shape::String | Shape::Number | Shape::Bool | Shape::Untyped => true,
+                Shape::Dynamic(ty) | Shape::List(ty) | Shape::Set(ty) | Shape::Map(ty) => {
+                    ty.accepts_unknown(checked)
+                }
+                Shape::Tuple(types) => types.iter().all(|ty| ty.accepts_unknown(checked)),
+                Shape::Structure(structure) if checked.contains(structure) => true,
+                Shape::Structure(structure) => {
+                    checked.push(*structure);
+                    let mut accepted = true;
+                    (structure.fields)(&mut |field| {
+                        accepted = accepted && field.value.accepts_unknown(checked);
+                    });
+                    accepted
+                }
+            }
+    }
+
+    /// Type of an argument, or of the result, of a function
+    fn function_type(&self) -> FunctionType {
+        self.shape.check_plain(&mut Vec::new());
+        self.shape.function_type(&mut Vec::new())
+    }
+
+    fn parameter(&self, field: &Field) -> Parameter {
+        use AttributeConstraint::{Optional, Required};
+        let Some(AttributeInfo {
+            constraint: constraint @ (Optional | Required),
+            sensitive: false,
+            deprecated: false,
+            ..
+        }) = &field.attribute
+        else {
+            panic!(
+                "the argument `{}` can only be required, or optional if it can be null",
+                field.name
+            );
+        };
+        Parameter {
+            name: field.name.to_string(),
+            param_type: self.function_type(),
+            allow_null: matches!(constraint, Optional),
+            allow_unknown: self.accepts_unknown(&mut Vec::new()),
+            description: describe(field.description, self.description),
+        }
+    }
+
+    /// Schema of the function that has these arguments
+    pub(super) fn function(&self, summary: String, output: &Self) -> FunctionSchema {
+        let Shape::Structure(structure) = &self.shape else {
+            unreachable!("only the structures can be used as arguments");
+        };
+        let mut parameters = Vec::new();
+        let mut variadic = None;
+        (structure.fields)(&mut |field| {
+            assert!(variadic.is_none(), "only the last argument can be variadic");
+            if !field.attribute.as_ref().is_some_and(|info| info.variadic) {
+                parameters.push(field.value.parameter(field));
+                return;
+            }
+            let Shape::List(ty) = &field.value.shape else {
+                panic!("the variadic argument `{}` must be a list", field.name);
+            };
+            variadic = Some(Parameter {
+                allow_null: ty.nullable,
+                ..ty.parameter(field)
+            });
+        });
+        FunctionSchema {
+            parameters,
+            variadic,
+            return_type: output.function_type(),
+            summary,
+            description: (self.description)(),
+            deprecated: structure.deprecated.then(String::new),
+        }
     }
 }
 
@@ -214,12 +306,15 @@ impl Shape {
             Self::Structure(Structure { object: false, .. }) => {
                 nesting(content.block("".into(), parents).attributes)
             }
-            _ => {
-                self.check_plain(&mut Vec::new());
-                self.plain_type(parents, true)
-                    .unwrap_or_else(|err| panic!("{err}"))
-            }
+            _ => self.checked_plain_type(parents),
         }
+    }
+
+    /// Type of a value when Terraform only knows the names and the types of the attributes inside
+    fn checked_plain_type(&self, parents: &mut Parents) -> AttributeType {
+        self.check_plain(&mut Vec::new());
+        self.plain_type(parents, true)
+            .unwrap_or_else(|err| panic!("{err}"))
     }
 
     /// Check that nothing is lost if Terraform only knows the names and the types of the attributes inside
@@ -264,11 +359,7 @@ impl Shape {
             Self::Number => AttributeType::Number,
             Self::Bool => AttributeType::Bool,
             Self::Dynamic(_) if dynamic => AttributeType::Any,
-            Self::Untyped | Self::Dynamic(_) => {
-                return Err(
-                    "`ValueAny` does not keep its type: use `Dynamic`, or specify the type".into(),
-                );
-            }
+            Self::Untyped | Self::Dynamic(_) => return Err(UNTYPED.into()),
             Self::List(ty) => AttributeType::List(plain(ty)?.into()),
             Self::Set(ty) => AttributeType::Set(plain(ty)?.into()),
             Self::Map(ty) => AttributeType::Map(plain(ty)?.into()),
@@ -284,6 +375,31 @@ impl Shape {
                 AttributeType::Object(types.into_iter().collect::<Result<_, _>>()?)
             }
         })
+    }
+
+    /// Same as [`plain_type`](Self::plain_type), for the functions
+    fn function_type(&self, parents: &mut Parents) -> FunctionType {
+        let mut plain = |ty: &Element| ty.shape.function_type(parents);
+        match self {
+            Self::String => FunctionType::String,
+            Self::Number => FunctionType::Number,
+            Self::Bool => FunctionType::Bool,
+            Self::Dynamic(_) => FunctionType::Any,
+            Self::Untyped => panic!("{UNTYPED}"),
+            Self::List(ty) => FunctionType::List(plain(ty).into()),
+            Self::Set(ty) => FunctionType::Set(plain(ty).into()),
+            Self::Map(ty) => FunctionType::Map(plain(ty).into()),
+            Self::Tuple(types) => FunctionType::Tuple(types.iter().map(|ty| plain(ty)).collect()),
+            Self::Structure(structure) => {
+                let mut types = HashMap::new();
+                let visited = structure.visit(parents, |field, parents| {
+                    let ty = field.value.shape.function_type(parents);
+                    types.insert(field.name.to_string(), ty);
+                });
+                visited.unwrap_or_else(|err| panic!("{err}"));
+                FunctionType::Object(types)
+            }
+        }
     }
 
     /// Type of all the values that are inside a dynamic one, if they cannot have different types

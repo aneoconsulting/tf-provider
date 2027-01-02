@@ -75,6 +75,8 @@ struct FieldOptions {
     /// Functions called with the whole field
     validate: Vec<Expr>,
     block: bool,
+    /// Contains all the remaining elements when the structure is read from a sequence
+    variadic: bool,
 }
 
 impl StructOptions {
@@ -114,6 +116,7 @@ impl FieldOptions {
                     "deprecated" => options.deprecated = true,
                     "borrow" => options.borrow = true,
                     "block" => options.block = true,
+                    "variadic" => options.variadic = true,
                     "rename" => options.rename = Some(meta.value()?.parse()?),
                     "type" => options.attr_type = Some(meta.value()?.parse()?),
                     "description" => options.description = Some(meta.value()?.parse()?),
@@ -161,19 +164,28 @@ impl FieldOptions {
     ///
     /// It must be possible to send it, and it can be null if the attribute can.
     fn check_type(&self, ty: &TokenStream) -> TokenStream {
+        let mut checks = TokenStream::new();
+        let mut check = |condition: TokenStream, message: &str| {
+            checks.extend(quote_spanned!(ty.span()=> assert!(#condition, #message);));
+        };
+        if self.variadic {
+            check(
+                quote!(::tf_provider::__private::is_list::<#ty>()),
+                "a variadic argument must be a list, like `Vec<T>`",
+            );
+        }
         if self.attr_type.is_some() {
-            let message = "a dynamic value is sent with its type: use `value::Dynamic` for the field, instead of the option `type`";
-            return quote_spanned! {ty.span()=>
-                assert!(!::tf_provider::__private::has_dynamic::<#ty>(), #message);
-            };
+            check(
+                quote!(!::tf_provider::__private::has_dynamic::<#ty>()),
+                "a dynamic value is sent with its type: use `value::Dynamic` for the field, instead of the option `type`",
+            );
+        } else if self.is_nullable() {
+            check(
+                quote!(<#ty as ::tf_provider::schema::ValueLike>::NULLABLE),
+                "an optional, computed, or write-only attribute can be null: wrap the type in a `Value`",
+            );
         }
-        if !self.is_nullable() {
-            return TokenStream::new();
-        }
-        let message = "an optional, computed, or write-only attribute can be null: wrap the type in a `Value`";
-        quote_spanned! {ty.span()=>
-            assert!(<#ty as ::tf_provider::schema::ValueLike>::NULLABLE, #message);
-        }
+        checks
     }
 
     /// Is there an option that only makes sense for an attribute
@@ -189,7 +201,11 @@ impl FieldOptions {
 
     /// Terraform knows nothing but the type of the members of a tuple
     fn check_member(&self, field: &Field) -> Result<()> {
-        if self.is_attribute() || self.block || self.rename.is_some() || self.description.is_some()
+        if self.is_attribute()
+            || self.block
+            || self.variadic
+            || self.rename.is_some()
+            || self.description.is_some()
         {
             return Err(Error::new(
                 field.span(),
@@ -200,7 +216,7 @@ impl FieldOptions {
     }
 
     fn check_block(&self, field: &Field) -> Result<()> {
-        if self.is_attribute() {
+        if self.is_attribute() || self.variadic {
             return Err(Error::new(
                 field.span(),
                 "a block only supports the options `borrow`, `rename`, `description`, and `validate`",
@@ -253,7 +269,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
     let mut names: Vec<LitStr> = Vec::new();
     let mut idents = Vec::new();
     let mut fields = Vec::new();
-    let mut terraform_type = quote!(Struct);
+    let mut terraform_type = format_ident!("Struct");
     let mut serialize = Vec::new();
     let mut decode = Vec::new();
     let mut borrowed = Vec::new();
@@ -264,8 +280,10 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
     let mut validate = Vec::new();
     let mut bounds: Vec<WherePredicate> = Vec::new();
     let mut types: Vec<&Type> = Vec::new();
+    // From the arguments of a function
+    let mut arguments = Vec::new();
 
-    for field in &data.fields {
+    for (index, field) in data.fields.iter().enumerate() {
         let mut parse = || {
             let opts = FieldOptions::parse(field)?;
             let ident = field.ident.as_ref().unwrap();
@@ -290,6 +308,12 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     opts.check_type(ty)
                 }));
             }
+            if opts.variadic && index + 1 != data.fields.len() {
+                return Err(Error::new(
+                    field.span(),
+                    "only the last field can be variadic",
+                ));
+            }
             if opts.block {
                 opts.check_block(field)?;
                 value = quote_spanned!(span=> &::tf_provider::__private::BlockRef(&self.#ident));
@@ -302,27 +326,35 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     __info.description = #description;
                     __info
                 }};
-                terraform_type = quote!(StructWithBlocks);
+                terraform_type = format_ident!("StructWithBlocks");
                 fields.push(quote_spanned! {span=>
                     let __visitor = __visitor.block(#info, |__value| &__value.#ident);
                 });
             } else {
                 value = quote!(&self.#ident);
-                decoded = match &opts.attr_type {
+                let seed = match &opts.attr_type {
                     Some(schema_type) => {
                         let nullable = opts.is_nullable();
                         // Only the trait is imported: the type of the field could have the name of the others
-                        quote_spanned!(span=> __map.next_value_seed({
+                        quote_spanned!(span=> {
                             use ::tf_provider::__private::NoWrapper as _;
                             ::tf_provider::__private::Wrapper::<#ty>::seed::<#schema_type, #nullable>()
-                        })?)
+                        })
                     }
-                    None => {
-                        quote_spanned!(span=> __map.next_value::<::tf_provider::__private::AttributeOwned<#ty>>()?.0)
-                    }
+                    None => quote_spanned!(span=> ::tf_provider::__private::attribute::<#ty>()),
                 };
+                decoded = quote_spanned!(span=> __map.next_value_seed(#seed)?);
+                arguments.push(if opts.variadic {
+                    quote_spanned!(span=> ::tf_provider::__private::serde::de::DeserializeSeed::deserialize(
+                        #seed,
+                        ::tf_provider::__private::serde::de::value::SeqAccessDeserializer::new(__seq),
+                    )?)
+                } else {
+                    quote_spanned!(span=> ::tf_provider::__private::required(__seq.next_element_seed(#seed)?, #name)?)
+                });
                 let constraint = opts.constraint(field)?;
-                let (sensitive, deprecated) = (opts.sensitive, opts.deprecated);
+                let (sensitive, deprecated, variadic) =
+                    (opts.sensitive, opts.deprecated, opts.variadic);
                 if opts.write_only {
                     // Terraform requires them to be null in all the states
                     value = quote!(&());
@@ -333,6 +365,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     __info.description = #description;
                     __info.sensitive = #sensitive;
                     __info.deprecated = #deprecated;
+                    __info.variadic = #variadic;
                     __info
                 }};
                 let schema_type = opts.attr_type.as_ref().unwrap_or(ty);
@@ -424,6 +457,17 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 #(#serialize)*
                 __state.end()
     };
+    let visit_seq = (terraform_type != "StructWithBlocks").then(|| {
+        quote! {
+                    #[allow(unused_mut, unused_variables)]
+                    fn visit_seq<__A: ::tf_provider::__private::serde::de::SeqAccess<'__de>>(
+                        self,
+                        mut __seq: __A,
+                    ) -> ::std::result::Result<Self::Value, __A::Error> {
+                        ::std::result::Result::Ok(#ident { #(#idents: #arguments,)* })
+                    }
+        }
+    });
     let deserialize = |generics: &Generics| {
         let (de_impl, _, de_where) = generics.split_for_impl();
         quote! {
@@ -437,6 +481,8 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     fn expecting(&self, __f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                         __f.write_str(concat!("struct ", #ident_name))
                     }
+
+                    #visit_seq
 
                     fn visit_map<__A: ::tf_provider::__private::serde::de::MapAccess<'__de>>(
                         self,

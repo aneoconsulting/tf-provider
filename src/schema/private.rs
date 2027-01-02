@@ -33,10 +33,9 @@ use crate::{
 };
 
 pub use super::{
-    sealed::{AsBlock, default_constraint, has_dynamic},
+    sealed::{AsBlock, default_constraint, has_dynamic, is_list},
     shape::describe,
 };
-pub use crate::encoding::de::AttributeOwned;
 pub use serde;
 
 /// Error of a field that is missing
@@ -78,8 +77,8 @@ pub struct Wrapper<T>(PhantomData<T>);
 /// See [`Wrapper`]
 pub trait NoWrapper<T> {
     /// Decoding of a field whose Terraform type is `A`
-    fn seed<A: ?Sized, const NULLABLE: bool>() -> ForeignSeed<Foreign<A, NULLABLE, false>, T> {
-        ForeignSeed(PhantomData)
+    fn seed<A: ?Sized, const NULLABLE: bool>() -> Seed<Foreign<A, NULLABLE, false>, T> {
+        Seed(PhantomData)
     }
 }
 
@@ -90,8 +89,8 @@ macro_rules! wrappers {
         $(impl<T> Wrapper<$wrapper<T>> {
             /// Decoding of a field whose Terraform type is `A`
             pub fn seed<A: ?Sized, const NULLABLE: bool>()
-            -> ForeignSeed<Foreign<A, $nullable, $unknown>, $wrapper<T>> {
-                ForeignSeed(PhantomData)
+            -> Seed<Foreign<A, $nullable, $unknown>, $wrapper<T>> {
+                Seed(PhantomData)
             }
         })*
     };
@@ -103,10 +102,15 @@ wrappers! {
     Option: true, false;
 }
 
-/// Decoding of a value of type `V` from the type `Y`
-pub struct ForeignSeed<Y, V>(PhantomData<(Y, V)>);
+/// Decoding of an attribute
+pub fn attribute<T>() -> Seed<T, T> {
+    Seed(PhantomData)
+}
 
-impl<'de, Y: ValueLike, V: Deserialize<'de>> DeserializeSeed<'de> for ForeignSeed<Y, V> {
+/// Decoding of a value of type `V` from the type `Y`
+pub struct Seed<Y, V>(PhantomData<(Y, V)>);
+
+impl<'de, Y: ValueLike, V: Deserialize<'de>> DeserializeSeed<'de> for Seed<Y, V> {
     type Value = V;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<V, D::Error> {
