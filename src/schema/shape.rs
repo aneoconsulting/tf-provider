@@ -16,14 +16,13 @@
 
 //! Description of the types as values: the schema, and all the other rules, are computed from it
 
-use std::{any::type_name, borrow::Cow, collections::HashMap, marker::PhantomData, mem, ptr};
+use std::{any::type_name, borrow::Cow, marker::PhantomData, ptr};
 
 use super::{
     Attribute, AttributeConstraint, AttributeType, Block, Description, NestedBlock, ValueLike,
     sealed::Type,
     types::{AttributeInfo, FieldVisitor, StructType},
 };
-use crate::value::Plain;
 
 /// Rust type: what its Terraform type does not give
 #[derive(Clone, Copy)]
@@ -130,15 +129,23 @@ impl Structure {
         }
     }
 
-    fn visit(&self, parents: &mut Parents, mut visit: impl FnMut(&Field, &mut Parents)) {
-        assert!(
-            !parents.contains(self),
-            "`{}` is recursive: a type that contains itself has no schema",
-            (self.name)()
-        );
+    /// Visit the fields, a structure that contains itself being an error
+    fn visit(
+        &self,
+        parents: &mut Parents,
+        mut visit: impl FnMut(&Field, &mut Parents),
+    ) -> Result<(), Cow<'static, str>> {
+        if parents.contains(self) {
+            return Err(format!(
+                "`{}` is recursive: a type that contains itself has no schema",
+                (self.name)()
+            )
+            .into());
+        }
         parents.push(*self);
         (self.fields)(&mut |field| visit(field, parents));
         parents.pop();
+        Ok(())
     }
 }
 
@@ -173,7 +180,7 @@ impl Shape {
             description,
             ..Default::default()
         };
-        structure.visit(parents, |field, parents| {
+        let visited = structure.visit(parents, |field, parents| {
             check_name(field.name, &block);
             let (name, value) = (field.name.to_string(), field.value);
             let description = describe(field.description, value.description);
@@ -191,6 +198,7 @@ impl Shape {
                 block.blocks.insert(name, nested);
             }
         });
+        visited.unwrap_or_else(|err| panic!("{err}"));
         block
     }
 
@@ -208,7 +216,8 @@ impl Shape {
             }
             _ => {
                 self.check_plain(&mut Vec::new());
-                self.plain_type(parents)
+                self.plain_type(parents, true)
+                    .unwrap_or_else(|err| panic!("{err}"))
             }
         }
     }
@@ -240,72 +249,71 @@ impl Shape {
         }
     }
 
-    /// Type of a value, for which Terraform only knows the names and the types of the attributes
-    fn plain_type(&self, parents: &mut Parents) -> AttributeType {
-        let mut plain = |ty: &Element| ty.shape.plain_type(parents);
-        match self {
+    /// Type of all the values, if they cannot have different types
+    ///
+    /// Terraform only knows the names and the types of the attributes.
+    /// The nested dynamic values are not sent with their type if they are inside another one.
+    fn plain_type(
+        &self,
+        parents: &mut Parents,
+        dynamic: bool,
+    ) -> Result<AttributeType, Cow<'static, str>> {
+        let mut plain = |ty: &Element| ty.shape.plain_type(parents, dynamic);
+        Ok(match self {
             Self::String => AttributeType::String,
             Self::Number => AttributeType::Number,
             Self::Bool => AttributeType::Bool,
-            Self::Untyped => {
-                panic!("`ValueAny` does not keep its type: use `Dynamic`, or specify the type")
+            Self::Dynamic(_) if dynamic => AttributeType::Any,
+            Self::Untyped | Self::Dynamic(_) => {
+                return Err(
+                    "`ValueAny` does not keep its type: use `Dynamic`, or specify the type".into(),
+                );
             }
-            Self::Dynamic(_) => AttributeType::Any,
-            Self::List(ty) => AttributeType::List(plain(ty).into()),
-            Self::Set(ty) => AttributeType::Set(plain(ty).into()),
-            Self::Map(ty) => AttributeType::Map(plain(ty).into()),
-            Self::Tuple(types) => AttributeType::Tuple(types.iter().map(|ty| plain(ty)).collect()),
+            Self::List(ty) => AttributeType::List(plain(ty)?.into()),
+            Self::Set(ty) => AttributeType::Set(plain(ty)?.into()),
+            Self::Map(ty) => AttributeType::Map(plain(ty)?.into()),
+            Self::Tuple(types) => {
+                AttributeType::Tuple(types.iter().map(|ty| plain(ty)).collect::<Result<_, _>>()?)
+            }
             Self::Structure(structure) => {
-                let mut types = HashMap::new();
+                let mut types = Vec::new();
                 structure.visit(parents, |field, parents| {
-                    types.insert(
-                        field.name.to_string(),
-                        field.value.shape.plain_type(parents),
-                    );
-                });
-                AttributeType::Object(types)
+                    let ty = field.value.shape.plain_type(parents, dynamic);
+                    types.push(ty.map(|ty| (field.name.to_string(), ty)));
+                })?;
+                AttributeType::Object(types.into_iter().collect::<Result<_, _>>()?)
             }
+        })
+    }
+
+    /// Type of all the values that are inside a dynamic one, if they cannot have different types
+    pub(crate) fn declared(&self) -> Option<AttributeType> {
+        self.plain_type(&mut Vec::new(), false).ok()
+    }
+
+    /// Shape of a value that is not null, without its dynamic wrapper
+    pub(crate) fn content(&'static self) -> &'static Self {
+        match self {
+            Self::Dynamic(ty) => ty.shape.content(),
+            _ => self,
         }
     }
 
+    /// Names and shapes of the attributes of a structure
+    pub(crate) fn fields(&self) -> Vec<(&'static str, &'static Self)> {
+        let mut fields = Vec::new();
+        if let Self::Structure(structure) = self {
+            (structure.fields)(&mut |field| fields.push((field.name, &field.value.shape)));
+        }
+        fields
+    }
+
     /// Shape of an element of a collection
-    fn element(&self, index: usize) -> &Self {
+    pub(crate) fn element(&self, index: usize) -> &'static Self {
         match self {
             Self::List(ty) | Self::Set(ty) | Self::Map(ty) => &ty.shape,
             Self::Tuple(types) => types.get(index).map_or(&Self::Untyped, |ty| &ty.shape),
             _ => &Self::Untyped,
-        }
-    }
-
-    /// Complete a value of type `ty` inside a dynamic one, as if Terraform knew the type of the attribute
-    ///
-    /// The missing attributes are null, and the nested dynamic values are sent with their type.
-    pub(crate) fn complete(&self, value: &mut Plain, ty: &AttributeType) {
-        match (self, value) {
-            // The content is completed when the nested value is decoded
-            (Self::Dynamic(_), value) if *ty != AttributeType::Any => {
-                let content = mem::replace(value, Plain::Null);
-                *value = Plain::Dynamic(ty.clone(), content.into());
-            }
-            (Self::Structure(structure), Plain::Map(attributes)) => {
-                (structure.fields)(&mut |field| {
-                    let value = attributes
-                        .entry(Cow::Borrowed(field.name))
-                        .or_insert(Plain::Null);
-                    field.value.shape.complete(value, ty.attribute(field.name));
-                });
-            }
-            (_, Plain::List(list)) => {
-                for (index, value) in list.iter_mut().enumerate() {
-                    self.element(index).complete(value, ty.element(index));
-                }
-            }
-            (_, Plain::Map(map)) => {
-                for (name, value) in map {
-                    self.element(0).complete(value, ty.attribute(name));
-                }
-            }
-            _ => {}
         }
     }
 }

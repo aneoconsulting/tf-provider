@@ -26,15 +26,16 @@ use std::{
     sync::Arc,
 };
 
-use serde::Serialize;
+use serde::{Deserializer, Serialize, de::DeserializeSeed};
 
 use super::{
     AttributeLike, Description, ValueLike,
-    sealed::Untyped,
+    sealed::{Type, Untyped},
     types::{Bool, FieldVisitor, List, Map, Number, Set, Struct, StructType},
 };
 use crate::{
     AttributePath, Diagnostics,
+    encoding::de::decode,
     utils::tuple_sizes,
     value::{Dynamic, MaybeUnknown, StructEmpty, Value, ValueAny},
 };
@@ -60,9 +61,7 @@ macro_rules! schema_integer {
     };
 }
 
-schema_integer!(
-    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
-);
+schema_integer!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize);
 
 impl ValueLike for StructEmpty {
     type Type = Struct<Self>;
@@ -75,6 +74,7 @@ impl StructType for StructEmpty {
 impl ValueLike for ValueAny {
     type Type = Untyped;
     const NULLABLE: bool = true;
+    const UNKNOWN: bool = true;
 
     fn residual(&self) -> Option<Value<Infallible>> {
         match self {
@@ -86,13 +86,22 @@ impl ValueLike for ValueAny {
 }
 
 macro_rules! schema_pointer {
-    ($([$($generics:tt)*] $ty:ty => $type:ty;)*) => {
+    ($([$($generics:tt)*] $ty:ty => $type:ty, $decode_element:expr;)*) => {
         $(impl<T: ValueLike + $($generics)*> ValueLike for $ty {
             type Type = $type;
             const NULLABLE: bool = T::NULLABLE;
+            const UNKNOWN: bool = T::UNKNOWN;
 
             fn description() -> Description {
                 T::description()
+            }
+
+            fn decode_element<'de, V: DeserializeSeed<'de>, D: Deserializer<'de>>(
+                index: usize,
+                seed: V,
+                deserializer: D,
+            ) -> Result<V::Value, D::Error> {
+                $decode_element(index, seed, deserializer)
             }
 
             fn residual(&self) -> Option<Value<Infallible>> {
@@ -106,21 +115,31 @@ macro_rules! schema_pointer {
     };
 }
 schema_pointer! {
-    [?Sized] Box<T> => T::Type;
-    [?Sized] Arc<T> => T::Type;
-    [?Sized] &T => T::Type;
-    [ToOwned + ?Sized] Cow<'_, T> => T::Type;
-    [Sized] Dynamic<T> => Self;
+    [?Sized] Box<T> => T::Type, T::decode_element;
+    [?Sized] Arc<T> => T::Type, T::decode_element;
+    [?Sized] &T => T::Type, T::decode_element;
+    [ToOwned + ?Sized] Cow<'_, T> => T::Type, T::decode_element;
+    // Terraform sends a pair: the type, and the value
+    [Sized] Dynamic<T> => Self, <Self as Type>::decode_element;
 }
 
 macro_rules! schema_wrapper {
-    ($($ty:ident: $nullable:expr, $value:path, { $($none:path => $residual:expr),* };)*) => {
+    ($($ty:ident: $nullable:expr, $unknown:expr, $value:path, { $($none:path => $residual:expr),* };)*) => {
         $(impl<T: ValueLike> ValueLike for $ty<T> {
             type Type = T::Type;
             const NULLABLE: bool = $nullable;
+            const UNKNOWN: bool = $unknown;
 
             fn description() -> Description {
                 T::description()
+            }
+
+            fn decode_element<'de, V: DeserializeSeed<'de>, D: Deserializer<'de>>(
+                index: usize,
+                seed: V,
+                deserializer: D,
+            ) -> Result<V::Value, D::Error> {
+                T::decode_element(index, seed, deserializer)
             }
 
             fn residual(&self) -> Option<Value<Infallible>> {
@@ -140,9 +159,9 @@ macro_rules! schema_wrapper {
 }
 
 schema_wrapper! {
-    Value: true, Value::Value, { Value::Null => Value::Null, Value::Unknown => Value::Unknown };
-    MaybeUnknown: false, MaybeUnknown::Value, { MaybeUnknown::Unknown => Value::Unknown };
-    Option: true, Some, { None => Value::Null };
+    Value: true, true, Value::Value, { Value::Null => Value::Null, Value::Unknown => Value::Unknown };
+    MaybeUnknown: false, true, MaybeUnknown::Value, { MaybeUnknown::Unknown => Value::Unknown };
+    Option: true, false, Some, { None => Value::Null };
 }
 
 macro_rules! schema_collection {
@@ -152,6 +171,14 @@ macro_rules! schema_collection {
 
             fn description() -> Description {
                 T::description()
+            }
+
+            fn decode_element<'de, V: DeserializeSeed<'de>, D: Deserializer<'de>>(
+                _: usize,
+                seed: V,
+                deserializer: D,
+            ) -> Result<V::Value, D::Error> {
+                decode::<T, _, _>(seed, deserializer)
             }
 
             fn validate(&self, diags: &mut Diagnostics, path: AttributePath) {
@@ -165,8 +192,8 @@ schema_collection! {
     [] Vec<T> => List, validate_list;
     [] BTreeSet<T> => Set, validate_set;
     [S,] HashSet<T, S> => Set, validate_set;
-    [K: Serialize,] BTreeMap<K, T> => Map, validate_map;
-    [K: Serialize, S,] HashMap<K, T, S> => Map, validate_map;
+    [K: Serialize + ValueLike<Type = String>,] BTreeMap<K, T> => Map, validate_map;
+    [K: Serialize + ValueLike<Type = String>, S,] HashMap<K, T, S> => Map, validate_map;
 }
 
 fn validate_list<T: ValueLike>(list: &[T], diags: &mut Diagnostics, path: AttributePath) {
@@ -205,6 +232,17 @@ macro_rules! schema_tuple {
     ($($name:ident $index:tt)*) => {
         impl<$($name: AttributeLike),*> ValueLike for ($($name,)*) {
             type Type = Self;
+
+            fn decode_element<'de, Seed: DeserializeSeed<'de>, De: Deserializer<'de>>(
+                index: usize,
+                seed: Seed,
+                deserializer: De,
+            ) -> Result<Seed::Value, De::Error> {
+                match index {
+                    $($index => decode::<$name, _, _>(seed, deserializer),)*
+                    _ => seed.deserialize(deserializer),
+                }
+            }
 
             fn validate(&self, diags: &mut Diagnostics, path: AttributePath) {
                 $(self.$index.validate(diags, path.clone().index($index));)*

@@ -18,6 +18,8 @@
 
 use std::convert::Infallible;
 
+use serde::{Deserializer, de::DeserializeSeed};
+
 use super::{
     AttributeType, Block, Description, Schema,
     sealed::{AsAttribute, AsBlock, AsStruct, Type},
@@ -65,16 +67,25 @@ use crate::{AttributePath, Diagnostics, value::Value};
 /// A block whose type is a collection, like `Value<Vec<T>>`, can appear any number of times.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be used in a schema",
-    note = "structures derive `Schema`, and other types implement `ValueLike`"
+    note = "structures derive `Schema`, and other types implement `ValueLike`",
+    note = "the numbers that do not fit in 64 bits use `tf_provider::value::Number`"
 )]
 pub trait ValueLike {
     /// Terraform type of the value: one of the types of the module [`types`](super::types)
     ///
     /// The wrappers have the type of what they contain: `Value<Vec<T>>` has the same type as `Vec<T>`.
+    /// It does not tell if the value, or its elements, can be null or unknown.
     type Type: Type;
 
     /// Can the value be null
+    ///
+    /// Otherwise, a null value is refused before this type is decoded.
     const NULLABLE: bool = false;
+
+    /// Can the value be unknown
+    ///
+    /// Otherwise, an unknown value is refused before this type is decoded.
+    const UNKNOWN: bool = false;
 
     /// Description of the attributes and blocks of this type that have none
     fn description() -> Description {
@@ -86,6 +97,18 @@ pub trait ValueLike {
     /// It is [`None`] if the value has a content.
     fn residual(&self) -> Option<Value<Infallible>> {
         None
+    }
+
+    /// Decode an element of the value, that is refused if its Rust type cannot be null or unknown
+    ///
+    /// By default, this type is not known: the element is always given to it.
+    #[doc(hidden)]
+    fn decode_element<'de, V: DeserializeSeed<'de>, D: Deserializer<'de>>(
+        index: usize,
+        seed: V,
+        deserializer: D,
+    ) -> Result<V::Value, D::Error> {
+        Self::Type::decode_element(index, seed, deserializer)
     }
 
     /// Validate the value, and all the values it contains

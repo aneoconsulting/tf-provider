@@ -82,7 +82,10 @@ pub type String = std::string::String;
 pub use crate::value::Dynamic;
 
 /// `number` of Terraform: an integer, or a floating-point number
-pub struct Number;
+///
+/// This is also a value, that keeps all the digits.
+#[doc(inline)]
+pub use crate::value::Number;
 
 /// `bool` of Terraform
 ///
@@ -223,6 +226,10 @@ impl<S> FieldVisitor<'_, S> {
     /// ```
     ///
     /// The Rust type must be serialized as the Terraform type: the library cannot check it.
+    ///
+    /// The type of another crate cannot be unknown, and it receives the null values only if the attribute can be null.
+    /// Like the other types, it can be wrapped to accept more: `Value<Url>`.
+    /// `T` tells nothing about the elements of a collection: the Rust type decides if they can be null or unknown.
     /// The attribute is not validated by its type.
     pub fn typed<T: AttributeLike>(self, info: AttributeInfo) -> Self {
         self.field::<T>(info.name, info.description, Some(info), &|_, _, _| {})

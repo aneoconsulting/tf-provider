@@ -35,8 +35,8 @@ use crate::{
         types::{self, AttributeInfo, BlockInfo, FieldVisitor, StructType},
     },
     value::{
-        self, Dynamic, MaybeUnknown, StructEmpty, Value, ValueAny, ValueList, ValueMap, ValueSet,
-        ValueString,
+        self, Dynamic, MaybeUnknown, Number, StructEmpty, Value, ValueAny, ValueList, ValueMap,
+        ValueSet, ValueString,
     },
 };
 
@@ -195,7 +195,6 @@ fn same_as_serde() {
             json!({"number": 1, "type": null, "ignored": [1, {"a": 2}]}),
         ),
         ("/by_name/http/number", json!(70000)),
-        ("/single", json!(null)),
         ("/maybe", json!([])),
         ("/many/1", json!({"type": "a"})),
         ("/ip", json!("localhost")),
@@ -453,6 +452,126 @@ fn required() {
     assert_eq!(raw.deserialize::<State>(&mut diags), None);
     assert!(diags.errors[0].summary.starts_with("the value is required"));
     assert_eq!(diags.errors[0].attribute, AttributePath::new("value"));
+}
+
+const REQUIRED: &str = "the value is required";
+const UNKNOWN: &str = "the value is not known yet";
+
+/// Decode the attribute `f` when it is null, and when it is unknown, `prefix` being the start of its encoding
+fn null_and_unknown<T: DeserializeOwned>(prefix: &[u8]) -> [Option<String>; 2] {
+    [&[0xc0][..], &[0xd4, 0, 0]].map(|value| {
+        let mut diags = Diagnostics::default();
+        let raw = RawValue::MessagePack([&[0x81, 0xa1, b'f'][..], prefix, value].concat());
+        let decoded = raw.deserialize::<T>(&mut diags);
+        let error = diags.errors.into_iter().next();
+        assert_eq!(decoded.is_none(), error.is_some());
+        error.map(|error| match &error.attribute.to_string()[..] {
+            "f" => error.summary.into(),
+            path => format!("{path}: {}", error.summary),
+        })
+    })
+}
+
+macro_rules! check_null_and_unknown {
+    ($($(#[$attr:meta])* $ty:ty $(, [$($prefix:expr),*])? => $null:expr, $unknown:expr;)*) => {
+        $({
+            #[derive(Schema)]
+            struct State {
+                $(#[$attr])*
+                f: $ty,
+            }
+            let expected = [$null, $unknown].map(|error: &str| (!error.is_empty()).then(|| error.to_string()));
+            assert_eq!(null_and_unknown::<State>(&[$($($prefix),*)?]), expected, stringify!($(#[$attr])* $ty));
+        })*
+    };
+}
+
+#[test]
+fn unexpected_null_and_unknown() {
+    #[derive(Schema)]
+    struct Newtype(u16);
+    #[derive(Schema)]
+    struct Leaf {
+        a: String,
+    }
+
+    check_null_and_unknown! {
+        i32 => REQUIRED, UNKNOWN;
+        f64 => REQUIRED, UNKNOWN;
+        bool => REQUIRED, UNKNOWN;
+        String => REQUIRED, UNKNOWN;
+        IpAddr => REQUIRED, UNKNOWN;
+        Vec<String> => REQUIRED, UNKNOWN;
+        Newtype => REQUIRED, UNKNOWN;
+        Leaf => REQUIRED, UNKNOWN;
+        Box<Leaf> => REQUIRED, UNKNOWN;
+        Dynamic<Vec<bool>> => REQUIRED, UNKNOWN;
+        Option<i32> => "", UNKNOWN;
+        Option<Leaf> => "", UNKNOWN;
+        MaybeUnknown<Newtype> => REQUIRED, "";
+        Value<Newtype> => "", "";
+        Dynamic<Value<Leaf>> => "", "";
+        ValueAny => "", "";
+        // Inside a value
+        Vec<String>, [0x91] => "f[0]: the value is required", "f[0]: the value is not known yet";
+        Value<Vec<i32>>, [0x91] => "f[0]: the value is required", "f[0]: the value is not known yet";
+        Value<Vec<Value<i32>>>, [0x91] => "", "";
+        (bool, i32), [0x92, 0xc3] => "f[1]: the value is required", "f[1]: the value is not known yet";
+        BTreeMap<String, bool>, [0x81, 0xa1, b'k'] => "f.k: the value is required", "f.k: the value is not known yet";
+        Value<Leaf>, [0x81, 0xa1, b'a'] => "f.a: the value is required", "f.a: the value is not known yet";
+        // Blocks
+        #[tf(block)] Leaf => REQUIRED, UNKNOWN;
+        #[tf(block)] Vec<Leaf> => REQUIRED, UNKNOWN;
+        #[tf(block)] Option<Leaf> => "", UNKNOWN;
+        #[tf(block)] Value<Leaf> => "", "";
+        #[tf(block)] Value<Vec<Leaf>>, [0x91, 0x81, 0xa1, b'a'] => "f[0].a: the value is required", "f[0].a: the value is not known yet";
+    }
+}
+
+/// Types that are not `ValueLike`
+#[test]
+fn foreign_types() {
+    use types::{List, Map};
+
+    /// The type tells nothing about the elements
+    #[derive(Serialize, Deserialize)]
+    struct Numbers<T>(Vec<T>);
+    impl<T> ValueLike for Numbers<T> {
+        type Type = List<types::Number>;
+    }
+
+    /// The names are also the ones of the types used by the generated code
+    #[derive(Serialize, Deserialize)]
+    struct Wrapper(String);
+    #[derive(Serialize, Deserialize)]
+    struct ForeignSeed {}
+    type Alias = Value<Wrapper>;
+
+    check_null_and_unknown! {
+        #[tf(required, type = String)] Wrapper => REQUIRED, UNKNOWN;
+        #[tf(required, type = Map<String>)] ForeignSeed => REQUIRED, UNKNOWN;
+        #[tf(required, type = String)] MaybeUnknown<Wrapper> => REQUIRED, "";
+        #[tf(required, type = String)] Value<Wrapper> => "", "";
+        #[tf(optional, type = String)] Value<Wrapper> => "", "";
+        #[tf(computed, type = String)] Alias => "", "";
+        #[tf(optional, type = String)] Option<Wrapper> => "", UNKNOWN;
+        Numbers<Value<u16>>, [0x91] => "", "";
+        Numbers<u16>, [0x91] => "f[0]: invalid type: unit value, expected u16", "f[0]: invalid type: newtype struct, expected u16";
+        #[tf(optional, type = Vec<String>)] Value<Vec<Value<Wrapper>>>, [0x91] => "", "";
+        // The type has its own representation of null, or not
+        #[tf(optional, type = Map<String>)] serde_json::Value => "", UNKNOWN;
+        #[tf(required, type = Map<String>)] serde_json::Value => REQUIRED, UNKNOWN;
+        #[tf(optional, type = String)] Wrapper => "invalid type: unit value, expected a string", UNKNOWN;
+        #[tf(optional, type = List<String>)] Value<Vec<Value<Wrapper>>>, [0x91] => "", "";
+    }
+
+    #[derive(Schema)]
+    struct Generic<T: Serialize + DeserializeOwned> {
+        #[tf(optional, type = String)]
+        f: Value<T>,
+    }
+    let null_or_unknown = null_and_unknown::<Generic<Wrapper>>(&[]);
+    assert_eq!(null_or_unknown, [None, None]);
 }
 
 /// The pointers have the type of their content, even if it is not sized
@@ -1273,6 +1392,228 @@ fn dynamic() {
 
     let ty = json!(["object", {"children": ["tuple", [["object", {"even": "number"}]]]}]);
     let json = json!({"tree": {"type": ty, "value": {"children": [{"even": 1}]}}});
-    let state: State = serde_json::from_value(json).unwrap();
+    let json = RawValue::Json(json.to_string().into());
+    let state: State = json.deserialize(&mut Diagnostics::default()).unwrap();
     check_errors(&state, &[("tree.children[0].even", "odd")]);
+}
+
+/// Terraform sends the numbers that have no exact representation as strings
+#[test]
+fn numbers() {
+    #[derive(Clone, Debug, PartialEq, Schema)]
+    struct Numbers {
+        float: Value<f64>,
+        single: Value<f32>,
+        unsigned: Value<u64>,
+        large: Value<Number>,
+        #[tf(optional)]
+        list: Value<Vec<f64>>,
+        map: Value<BTreeMap<String, Value<f64>>>,
+        tuple: Value<(Value<String>, Value<f64>)>,
+        boxed: Value<Box<Newtype>>,
+        #[tf(optional)]
+        nested: Value<Vec<Inner>>,
+        dynamic: Dynamic<Value<Inner>>,
+        #[tf(optional, type = types::List<types::Number>)]
+        json: serde_json::Value,
+        text: Value<String>,
+    }
+    #[derive(Clone, Debug, PartialEq, Schema)]
+    struct Newtype(Value<f64>);
+    #[derive(Clone, Debug, PartialEq, Schema)]
+    struct Inner {
+        x: Value<f64>,
+        name: Value<String>,
+    }
+
+    let inner = Inner {
+        x: Value::Value(1e22),
+        name: Value::Value("0.1".into()),
+    };
+    let numbers = Numbers {
+        float: Value::Value(0.1),
+        single: Value::Value(0.1),
+        unsigned: Value::Value(u64::MAX),
+        large: Value::Value(i128::MIN.into()),
+        list: Value::Value(vec![0.1, 2.0, 1e22]),
+        map: Value::Value(BTreeMap::from([
+            ("a".into(), Value::Value(0.1)),
+            ("b".into(), Value::Unknown),
+        ])),
+        tuple: Value::Value((Value::Value("0.1".into()), Value::Value(0.1))),
+        boxed: Value::Value(Box::new(Newtype(Value::Value(0.1)))),
+        nested: Value::Value(vec![inner.clone()]),
+        dynamic: Dynamic::new(Value::Value(inner)),
+        json: json!([0.1, 1]),
+        text: Value::Value("0.1".into()),
+    };
+    let mut diags = Diagnostics::default();
+    let raw = RawValue::serialize(&mut diags, &numbers).unwrap();
+    let decoded = raw.deserialize(&mut diags);
+    assert_eq!(decoded, Some(numbers.clone()), "{diags:?}");
+
+    // JSON has neither unknown nor dynamic values
+    let raw = RawValue::serialize(
+        &mut diags,
+        &Numbers {
+            map: Value::Value(BTreeMap::from([("a".into(), Value::Value(0.1))])),
+            dynamic: Dynamic::new(Value::Null),
+            ..numbers.clone()
+        },
+    );
+    let inner = json!({"x": 1e22, "name": "0.1"});
+    assert_eq!(
+        raw.unwrap().deserialize::<serde_json::Value>(&mut diags),
+        Some(json!({
+            "float": 0.1, "single": 0.1_f32, "unsigned": u64::MAX, "large": i128::MIN.to_string(),
+            "list": [0.1, 2.0, 1e22], "map": {"a": 0.1}, "tuple": ["0.1", 0.1], "boxed": 0.1,
+            "nested": [inner], "dynamic": null, "json": [0.1, 1], "text": "0.1",
+        }))
+    );
+
+    let invalid = Numbers {
+        float: Value::Value(f64::NAN),
+        ..numbers
+    };
+    assert!(RawValue::serialize(&mut diags, &invalid).is_none());
+    assert_eq!(
+        diags.errors[0].summary,
+        "`NaN` is not a number for Terraform"
+    );
+}
+
+#[test]
+fn manual_numbers() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    enum Choice {
+        One(f64),
+        Pair(f32, String),
+        Fields { x: Value<f64> },
+        Nested(Vec<Choice>),
+    }
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Manual {
+        x: f64,
+        value: Value<f64>,
+        option: Option<f32>,
+        large: Number,
+        tuple: (String, f64),
+        choices: Vec<Choice>,
+    }
+    let manual = Manual {
+        x: 0.1,
+        value: Value::Value(1e22),
+        option: Some(0.5),
+        large: u128::MAX.into(),
+        tuple: ("0.1".into(), 0.1),
+        choices: vec![
+            Choice::One(0.1),
+            Choice::Pair(0.5, "0.1".into()),
+            Choice::Fields {
+                x: Value::Value(0.1),
+            },
+            Choice::Nested(vec![Choice::One(0.1)]),
+        ],
+    };
+    let mut diags = Diagnostics::default();
+    let raw = RawValue::serialize(&mut diags, &manual).unwrap();
+    let json: serde_json::Value = raw.deserialize(&mut diags).unwrap();
+    assert_eq!(json["x"], json!(0.1));
+    for raw in [raw, RawValue::Json(json.to_string().into_bytes())] {
+        assert_eq!(
+            raw.deserialize(&mut diags).as_ref(),
+            Some(&manual),
+            "{diags:?}"
+        );
+    }
+
+    let raw = RawValue::Json(br#"{"x": "abc"}"#.to_vec());
+    assert_eq!(raw.deserialize::<Manual>(&mut diags), None);
+    assert_eq!(diags.errors[0].attribute, crate::AttributePath::new("x"));
+}
+
+/// The content of the variants also has the type of the attribute
+#[test]
+fn untyped_numbers_in_variants() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Choice {
+        One(serde_json::Value),
+        Pair(serde_json::Value, serde_json::Value),
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    struct State {
+        #[tf(optional, type = types::Map<types::Number>)]
+        one: Choice,
+        #[tf(optional, type = types::Map<types::List<types::Number>>)]
+        pair: Choice,
+    }
+    let state = State {
+        one: Choice::One(json!(0.1)),
+        pair: Choice::Pair(json!(0.1), json!(2)),
+    };
+    let mut diags = Diagnostics::default();
+    let raw = RawValue::serialize(&mut diags, &state).unwrap();
+    assert_eq!(raw.deserialize(&mut diags), Some(state), "{diags:?}");
+}
+
+#[test]
+fn inexact_numbers() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Derived {
+        x: Value<f64>,
+    }
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct Manual {
+        x: f32,
+    }
+    let third = "0.33333333333333333333333333333333333333";
+    let mut diags = Diagnostics::default();
+    for (value, error) in [
+        (
+            third,
+            format!("the number {third} is too large, or too precise"),
+        ),
+        (
+            "9007199254740993",
+            "the number 9007199254740993 is too large, or too precise".into(),
+        ),
+        ("abc", r#"invalid type: string "abc", expected f"#.into()),
+    ] {
+        let raw = RawValue::Json(json!({"x": value}).to_string().into_bytes());
+        assert_eq!(raw.deserialize::<Derived>(&mut diags), None);
+        assert_eq!(raw.deserialize::<Manual>(&mut diags), None);
+        for diag in diags.errors.drain(..) {
+            assert!(diag.summary.starts_with(&error), "{diag:?}");
+            assert_eq!(diag.attribute, AttributePath::new("x"));
+        }
+    }
+}
+
+/// The private states are in plain Message Pack, without the rules of Terraform
+#[test]
+fn private_states() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Private {
+        bare: f32,
+        value: Value<f32>,
+    }
+    fn decode(bare: impl Serialize, value: impl Serialize) -> Result<Private, String> {
+        #[derive(Serialize)]
+        struct Plain<T, U> {
+            bare: T,
+            value: U,
+        }
+        let mut diags = Diagnostics::default();
+        let private = rmp_serde::to_vec_named(&Plain { bare, value }).unwrap();
+        RawValue::deserialize_private_state(&mut diags, &private)
+            .ok_or_else(|| diags.errors[0].summary.to_string())
+    }
+
+    let value = Value::Value(0.1);
+    assert_eq!(decode(0.1_f64, 0.1_f64), Ok(Private { bare: 0.1, value }));
+    assert!(decode("0.5", 0.5).is_err());
+    assert!(decode(0.5, "0.5").is_err());
+    let null = "invalid type: unit value, expected f32";
+    assert_eq!(decode((), 0.5).unwrap_err(), null);
 }

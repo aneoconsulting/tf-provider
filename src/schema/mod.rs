@@ -22,7 +22,7 @@
 mod impls;
 pub(crate) mod private;
 pub(crate) mod sealed;
-mod shape;
+pub(crate) mod shape;
 #[cfg(test)]
 mod tests;
 pub mod types;
