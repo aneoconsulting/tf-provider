@@ -115,7 +115,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for MaybeUnknown<T> {
 /// Value whose type is not known in advance
 ///
 /// It does not keep its type, so it cannot be used directly for a dynamic attribute: use [`Dynamic`] instead.
-#[derive(Clone, PartialEq, Eq, Default, Serialize)]
+#[derive(Clone, PartialEq, PartialOrd, Eq, Ord, Hash, Default, Serialize)]
 #[serde(untagged)]
 pub enum ValueAny {
     /// String

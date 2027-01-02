@@ -18,8 +18,10 @@
 
 use std::{
     borrow::Cow,
+    cmp::Ordering,
     collections::{BTreeMap, HashMap},
     fmt,
+    hash::{Hash, Hasher},
     marker::PhantomData,
     ops::{Deref, DerefMut},
 };
@@ -115,6 +117,11 @@ impl<T: fmt::Debug> fmt::Debug for Dynamic<T> {
         self.value.fmt(f)
     }
 }
+impl<T: fmt::Display> fmt::Display for Dynamic<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.value.fmt(f)
+    }
+}
 
 /// The types are not compared
 impl<T: PartialEq> PartialEq for Dynamic<T> {
@@ -123,6 +130,21 @@ impl<T: PartialEq> PartialEq for Dynamic<T> {
     }
 }
 impl<T: Eq> Eq for Dynamic<T> {}
+impl<T: PartialOrd> PartialOrd for Dynamic<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        self.value.partial_cmp(&other.value)
+    }
+}
+impl<T: Ord> Ord for Dynamic<T> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.value.cmp(&other.value)
+    }
+}
+impl<T: Hash> Hash for Dynamic<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.value.hash(state);
+    }
+}
 
 impl<T: Serialize> Serialize for Dynamic<T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

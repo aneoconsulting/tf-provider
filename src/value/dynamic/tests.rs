@@ -14,6 +14,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::{BTreeSet, HashSet};
+
 use serde::de::DeserializeOwned;
 use serde_bytes::ByteBuf;
 use serde_json::json;
@@ -74,6 +76,15 @@ fn keep_type() {
     let null: Dynamic<Value<Vec<String>>> = decode(&encode(ty.clone(), ())).unwrap();
     assert_eq!(null.value, Value::Null);
     assert_eq!(encoded(&null), (ty, json!(null)));
+}
+
+/// Two equal values are the same for all the collections, whatever their types
+#[test]
+fn compare() {
+    let typed: Dynamic<Vec<String>> = decode(&encode(json!(["list", "string"]), ["a"])).unwrap();
+    let values = [typed, Dynamic::new(vec!["a".into()])];
+    assert_eq!(HashSet::from(values.clone()).len(), 1);
+    assert_eq!(BTreeSet::from(values).len(), 1);
 }
 
 #[test]
