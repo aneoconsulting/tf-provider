@@ -25,7 +25,8 @@ jobs:
       - name: Version
         run: |
           set -ex
-          cargo_version="$(sed -n 's/^version\s*=\s*"\(.*\)"\s*$/\1/p' Cargo.toml)"
+          # All the crates have the same version
+          cargo_version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].version' | sort -u)"
           test "$cargo_version" = "${TAG#v}"
 
   test:
@@ -51,7 +52,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
       - name: Package
         run: |
-          cargo package --locked
+          cargo package --workspace --locked
 
   publish:
     name: Publish
@@ -75,10 +76,11 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
           # Already verified by the package job
-          cargo publish --locked --no-verify
+          cargo publish --workspace --locked --no-verify
 
   # Remove the tag of a release that failed its checks, so that it can be created again.
   # If only the publication fails, the tag is kept: re-run the failed job.
+  # If one of the crates has already been published, publish the other one by hand instead.
   failure:
     needs: [check-version, test, package]
     if: cancelled() || failure()
