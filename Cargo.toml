@@ -22,8 +22,9 @@ strip = "debuginfo"
 anyhow = "1.0"
 async-trait = "0.1"
 base64 = "0.23"
-dashu-float = { version = "0.6", default-features = false, features = ["std"] }
-dashu-int = { version = "0.6", default-features = false, features = ["std"] }
+# With their feature `std`, they can panic if `f32::log2` is not precise enough, like with Miri
+dashu-float = { version = "0.6", default-features = false }
+dashu-int = { version = "0.6", default-features = false }
 futures = "0.3"
 prost = "0.14"
 prost-types = "0.14"
