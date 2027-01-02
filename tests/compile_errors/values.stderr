@@ -1,0 +1,11 @@
+error[E0080]: evaluation of constant value failed
+ --> tests/compile_errors/values.rs:8:12
+  |
+8 |     field: String,
+  |            ^^^^^^ evaluation panicked: an optional, computed, or write-only attribute can be null: wrap the type in a `Value`
+
+error[E0080]: evaluation of constant value failed
+  --> tests/compile_errors/values.rs:14:12
+   |
+14 |     field: Vec<i64>,
+   |            ^^^ evaluation panicked: an optional, computed, or write-only attribute can be null: wrap the type in a `Value`

@@ -1,0 +1,301 @@
+error[E0277]: `NotValue` cannot be used as an attribute
+  --> tests/compile_errors/fields.rs:25:12
+   |
+22 | #[derive(Schema)]
+   |          ------ in this derive macro expansion
+...
+25 |     field: NotValue,
+   |            ^^^^^^^^ the trait `ValueLike` is not implemented for `NotValue`
+   |
+   = help: the following other types implement trait `ValueLike`:
+             &T
+             (A, B)
+             (A, B, C)
+             (A, B, C, D)
+             (A, B, C, D, E)
+             (A, B, C, D, E, F)
+             (A, B, C, D, E, F, G)
+             (A, B, C, D, E, F, G, H)
+           and $N others
+   = note: required for `NotValue` to implement `AttributeLike`
+note: required by a bound in `FieldVisitor::<'_, S>::attribute`
+  --> src/schema/types.rs
+   |
+   |     pub fn attribute<T: AttributeLike>(self, info: AttributeInfo, get: impl Fn(&S) -> &T) -> Self {
+   |                         ^^^^^^^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::attribute`
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `StructWithBlocks<WithBlocks>` cannot be used as an attribute
+  --> tests/compile_errors/fields.rs:30:12
+   |
+28 | #[derive(Schema)]
+   |          ------ in this derive macro expansion
+29 | struct BlocksInAttribute {
+30 |     field: Value<WithBlocks>,
+   |            ^^^^^ the trait `schema::sealed::AsAttribute` is not implemented for `StructWithBlocks<WithBlocks>`
+   |
+   = note: if it is a structure with nested blocks, it can only be used as a block: add `#[tf(block)]` to the field
+   = help: the following other types implement trait `schema::sealed::AsAttribute`:
+             Dynamic
+             Struct<T>
+             bool
+             std::string::String
+             tf_provider::schema::types::List<T>
+             tf_provider::schema::types::Map<T>
+             tf_provider::schema::types::Number
+             tf_provider::schema::types::Object<T>
+             tf_provider::schema::types::Set<T>
+   = note: required for `tf_provider::value::Value<WithBlocks>` to implement `AttributeLike`
+note: required by a bound in `FieldVisitor::<'_, S>::attribute`
+  --> src/schema/types.rs
+   |
+   |     pub fn attribute<T: AttributeLike>(self, info: AttributeInfo, get: impl Fn(&S) -> &T) -> Self {
+   |                         ^^^^^^^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::attribute`
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `StructWithBlocks<WithBlocks>` cannot be used as an attribute
+  --> tests/compile_errors/fields.rs:35:12
+   |
+35 |     field: Value<(Value<i64>, Value<WithBlocks>)>,
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `schema::sealed::AsAttribute` is not implemented for `StructWithBlocks<WithBlocks>`
+   |
+   = note: if it is a structure with nested blocks, it can only be used as a block: add `#[tf(block)]` to the field
+   = help: the following other types implement trait `schema::sealed::AsAttribute`:
+             Dynamic
+             Struct<T>
+             bool
+             std::string::String
+             tf_provider::schema::types::List<T>
+             tf_provider::schema::types::Map<T>
+             tf_provider::schema::types::Number
+             tf_provider::schema::types::Object<T>
+             tf_provider::schema::types::Set<T>
+   = note: required for `tf_provider::value::Value<WithBlocks>` to implement `AttributeLike`
+   = note: required for `(tf_provider::value::Value<i64>, tf_provider::value::Value<WithBlocks>)` to implement `ValueLike`
+   = note: 1 redundant requirement hidden
+   = note: required for `tf_provider::value::Value<(tf_provider::value::Value<i64>, tf_provider::value::Value<WithBlocks>)>` to implement `ValueLike`
+note: required by a bound in `default_constraint`
+  --> src/schema/sealed.rs
+   |
+   | pub const fn default_constraint<T: ValueLike>() -> AttributeConstraint {
+   |                                    ^^^^^^^^^ required by this bound in `default_constraint`
+
+error[E0277]: `StructWithBlocks<WithBlocks>` cannot be used as an attribute
+  --> tests/compile_errors/fields.rs:35:12
+   |
+33 | #[derive(Schema)]
+   |          ------ in this derive macro expansion
+34 | struct BlocksInTuple {
+35 |     field: Value<(Value<i64>, Value<WithBlocks>)>,
+   |            ^^^^^ the trait `schema::sealed::AsAttribute` is not implemented for `StructWithBlocks<WithBlocks>`
+   |
+   = note: if it is a structure with nested blocks, it can only be used as a block: add `#[tf(block)]` to the field
+   = help: the following other types implement trait `schema::sealed::AsAttribute`:
+             Dynamic
+             Struct<T>
+             bool
+             std::string::String
+             tf_provider::schema::types::List<T>
+             tf_provider::schema::types::Map<T>
+             tf_provider::schema::types::Number
+             tf_provider::schema::types::Object<T>
+             tf_provider::schema::types::Set<T>
+   = note: required for `tf_provider::value::Value<WithBlocks>` to implement `AttributeLike`
+   = note: required for `(tf_provider::value::Value<i64>, tf_provider::value::Value<WithBlocks>)` to implement `ValueLike`
+   = note: 1 redundant requirement hidden
+   = note: required for `tf_provider::value::Value<(tf_provider::value::Value<i64>, tf_provider::value::Value<WithBlocks>)>` to implement `AttributeLike`
+note: required by a bound in `FieldVisitor::<'_, S>::attribute`
+  --> src/schema/types.rs
+   |
+   |     pub fn attribute<T: AttributeLike>(self, info: AttributeInfo, get: impl Fn(&S) -> &T) -> Self {
+   |                         ^^^^^^^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::attribute`
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the blocks of the structure would be lost
+  --> tests/compile_errors/fields.rs:40:27
+   |
+40 |     #[tf(optional, type = types::Object<WithBlocks>)]
+   |                           -----^^^^^^^^^^^^^^^^^^^^
+   |                           |
+   |                           the trait `schema::sealed::NoBlocks` is not implemented for `StructWithBlocks<WithBlocks>`
+   |                           required by a bound introduced by this call
+   |
+   = note: only `StructWithBlocks` supports the structures that have blocks
+   = help: the following other types implement trait `schema::sealed::NoBlocks`:
+             Struct<T>
+             tf_provider::schema::types::Object<T>
+   = note: required for `tf_provider::schema::types::Object<WithBlocks>` to implement `schema::sealed::AsAttribute`
+   = note: required for `tf_provider::schema::types::Object<WithBlocks>` to implement `AttributeLike`
+note: required by a bound in `FieldVisitor::<'_, S>::typed`
+  --> src/schema/types.rs
+   |
+   |     pub fn typed<T: AttributeLike>(self, info: AttributeInfo) -> Self {
+   |                     ^^^^^^^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::typed`
+
+error[E0277]: `tf_provider::schema::types::Number` cannot be used as a block
+  --> tests/compile_errors/fields.rs:47:12
+   |
+44 | #[derive(Schema)]
+   |          ------ in this derive macro expansion
+...
+47 |     field: Value<i64>,
+   |            ^^^^^ the trait `AsBlock` is not implemented for `tf_provider::schema::types::Number`
+   |
+   = help: the following other types implement trait `AsBlock`:
+             Struct<T>
+             StructWithBlocks<T>
+             tf_provider::schema::types::List<T>
+             tf_provider::schema::types::Map<T>
+             tf_provider::schema::types::Set<T>
+note: required by a bound in `FieldVisitor::<'_, S>::block`
+  --> src/schema/types.rs
+   |
+   |     pub fn block<T: ValueLike<Type: AsBlock>>(self, info: BlockInfo, get: impl Fn(&S) -> &T) -> Self
+   |                                     ^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::block`
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `tf_provider::schema::types::Number` cannot be used as a block
+  --> tests/compile_errors/fields.rs:47:12
+   |
+44 | #[derive(Schema)]
+   |          ------
+   |          |
+   |          required by a bound introduced by this call
+   |          in this derive macro expansion
+...
+47 |     field: Value<i64>,
+   |            ^^^^^ the trait `AsBlock` is not implemented for `tf_provider::schema::types::Number`
+   |
+   = help: the following other types implement trait `AsBlock`:
+             Struct<T>
+             StructWithBlocks<T>
+             tf_provider::schema::types::List<T>
+             tf_provider::schema::types::Map<T>
+             tf_provider::schema::types::Set<T>
+   = note: required for `BlockRef<'_, tf_provider::value::Value<i64>>` to implement `Serialize`
+note: required by a bound in `_::_serde::ser::SerializeStruct::serialize_field`
+  --> $CARGO/serde_core-$VERSION/src/ser/mod.rs
+   |
+   |     fn serialize_field<T>(&mut self, key: &'static str, value: &T) -> Result<(), Self::Error>
+   |        --------------- required by a bound in this associated function
+   |     where
+   |         T: ?Sized + Serialize;
+   |                     ^^^^^^^^^ required by this bound in `SerializeStruct::serialize_field`
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `tf_provider::schema::types::Number` cannot be used as a block
+  --> tests/compile_errors/fields.rs:47:12
+   |
+44 | #[derive(Schema)]
+   |          ------ in this derive macro expansion
+...
+47 |     field: Value<i64>,
+   |            ^^^^^ the trait `AsBlock` is not implemented for `tf_provider::schema::types::Number`
+   |
+   = help: the following other types implement trait `AsBlock`:
+             Struct<T>
+             StructWithBlocks<T>
+             tf_provider::schema::types::List<T>
+             tf_provider::schema::types::Map<T>
+             tf_provider::schema::types::Set<T>
+   = note: required for `BlockOwned<tf_provider::value::Value<i64>>` to implement `Deserialize<'__de>`
+note: required by a bound in `next_value`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   |     fn next_value<V>(&mut self) -> Result<V, Self::Error>
+   |        ---------- required by a bound in this associated function
+   |     where
+   |         V: Deserialize<'de>,
+   |            ^^^^^^^^^^^^^^^^ required by this bound in `MapAccess::next_value`
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<Port>` cannot be used as a block
+  --> tests/compile_errors/fields.rs:53:12
+   |
+50 | #[derive(Schema)]
+   |          ------ in this derive macro expansion
+...
+53 |     field: Value<Vec<Vec<Port>>>,
+   |            ^^^^^ the trait `BlockLike` is not implemented for `Vec<Port>`
+   |
+   = note: only the structures can be used as blocks: derive `Schema`, or implement `StructType`
+   = help: the trait `AsBlock` is implemented for `tf_provider::schema::types::List<T>`
+   = note: required for `tf_provider::schema::types::List<Vec<Port>>` to implement `AsBlock`
+note: required by a bound in `FieldVisitor::<'_, S>::block`
+  --> src/schema/types.rs
+   |
+   |     pub fn block<T: ValueLike<Type: AsBlock>>(self, info: BlockInfo, get: impl Fn(&S) -> &T) -> Self
+   |                                     ^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::block`
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<Port>` cannot be used as a block
+  --> tests/compile_errors/fields.rs:53:12
+   |
+50 | #[derive(Schema)]
+   |          ------ in this derive macro expansion
+...
+53 |     field: Value<Vec<Vec<Port>>>,
+   |            ^^^^^ the trait `BlockLike` is not implemented for `Vec<Port>`
+   |
+   = note: only the structures can be used as blocks: derive `Schema`, or implement `StructType`
+   = help: the trait `Serialize` is implemented for `BlockRef<'_, T>`
+   = note: required for `tf_provider::schema::types::List<Vec<Port>>` to implement `AsBlock`
+   = note: required for `BlockRef<'_, tf_provider::value::Value<Vec<Vec<Port>>>>` to implement `Serialize`
+note: required by a bound in `_::_serde::ser::SerializeStruct::serialize_field`
+  --> $CARGO/serde_core-$VERSION/src/ser/mod.rs
+   |
+   |     fn serialize_field<T>(&mut self, key: &'static str, value: &T) -> Result<(), Self::Error>
+   |        --------------- required by a bound in this associated function
+   |     where
+   |         T: ?Sized + Serialize;
+   |                     ^^^^^^^^^ required by this bound in `SerializeStruct::serialize_field`
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Vec<Port>` cannot be used as a block
+  --> tests/compile_errors/fields.rs:53:12
+   |
+50 | #[derive(Schema)]
+   |          ------ in this derive macro expansion
+...
+53 |     field: Value<Vec<Vec<Port>>>,
+   |            ^^^^^ the trait `BlockLike` is not implemented for `Vec<Port>`
+   |
+   = note: only the structures can be used as blocks: derive `Schema`, or implement `StructType`
+   = help: the trait `Deserialize<'_>` is implemented for `BlockOwned<T>`
+   = note: required for `tf_provider::schema::types::List<Vec<Port>>` to implement `AsBlock`
+   = note: required for `BlockOwned<tf_provider::value::Value<Vec<Vec<Port>>>>` to implement `Deserialize<'__de>`
+note: required by a bound in `next_value`
+  --> $CARGO/serde_core-$VERSION/src/de/mod.rs
+   |
+   |     fn next_value<V>(&mut self) -> Result<V, Self::Error>
+   |        ---------- required by a bound in this associated function
+   |     where
+   |         V: Deserialize<'de>,
+   |            ^^^^^^^^^^^^^^^^ required by this bound in `MapAccess::next_value`
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `i64` cannot be used as a block
+  --> tests/compile_errors/fields.rs:57:18
+   |
+57 |     Schema::of::<i64>();
+   |                  ^^^ the trait `BlockLike` is not implemented for `i64`
+   |
+   = note: only the structures can be used as blocks: derive `Schema`, or implement `StructType`
+note: required by a bound in `schema::value_like::<impl Schema>::of`
+  --> src/schema/value_like.rs
+   |
+   |     pub fn of<T: BlockLike>() -> Self {
+   |                  ^^^^^^^^^ required by this bound in `schema::value_like::<impl Schema>::of`
+
+error[E0277]: `Vec<Port>` cannot be used as a block
+  --> tests/compile_errors/fields.rs:58:18
+   |
+58 |     Schema::of::<Vec<Port>>();
+   |                  ^^^^^^^^^ the trait `BlockLike` is not implemented for `Vec<Port>`
+   |
+   = note: only the structures can be used as blocks: derive `Schema`, or implement `StructType`
+note: required by a bound in `schema::value_like::<impl Schema>::of`
+  --> src/schema/value_like.rs
+   |
+   |     pub fn of<T: BlockLike>() -> Self {
+   |                  ^^^^^^^^^ required by this bound in `schema::value_like::<impl Schema>::of`

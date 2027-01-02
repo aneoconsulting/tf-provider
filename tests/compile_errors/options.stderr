@@ -1,0 +1,47 @@
+error: unknown option
+ --> tests/compile_errors/options.rs:7:10
+  |
+7 |     #[tf(optionnal)]
+  |          ^^^^^^^^^
+
+error: an attribute cannot be both required and optional
+  --> tests/compile_errors/options.rs:13:5
+   |
+13 |     #[tf(required, optional)]
+   |     ^
+
+error: a write-only attribute cannot be computed
+  --> tests/compile_errors/options.rs:19:5
+   |
+19 |     #[tf(computed, write_only)]
+   |     ^
+
+error: a block only supports the options `borrow`, `rename`, `description`, and `validate`
+  --> tests/compile_errors/options.rs:25:5
+   |
+25 |     #[tf(block, sensitive)]
+   |     ^
+
+error: `required`, `optional`, or `computed` must be specified along with `type`
+  --> tests/compile_errors/options.rs:31:5
+   |
+31 |     #[tf(type = types::String)]
+   |     ^
+
+error: a field without a name only supports the options `borrow`, and `validate`
+  --> tests/compile_errors/options.rs:36:24
+   |
+36 | struct OptionalElement(#[tf(optional)] Value<String>);
+   |                        ^
+
+error: this name is already used
+  --> tests/compile_errors/options.rs:42:5
+   |
+42 |     other: Value<String>,
+   |     ^^^^^
+
+error: only structures are supported
+  --> tests/compile_errors/options.rs:46:6
+   |
+46 | enum NotStructure {
+   |      ^^^^^^^^^^^^

@@ -147,3 +147,27 @@ jobs:
       - name: Clippy
         run: |
           cargo clippy --all --no-deps -- -Dwarnings -Dunused-crate-dependencies
+  minimum-rust-version:
+    name: Minimum Rust Version
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.88" # Same as `rust-version` in Cargo.toml
+      - name: Setup Cache
+        uses: Swatinem/rust-cache@v2.7.3
+        with:
+          shared-key: "build-minimum-rust-version"
+      - name: Test
+        run: |
+          cargo test --all --locked
+      - name: Test Compile Errors
+        run: |
+          cargo test --locked --test compile_errors -- --ignored
