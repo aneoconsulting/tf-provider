@@ -70,8 +70,26 @@ error: a block only supports the options `borrow`, `rename`, `description`, and 
 71 |     #[tf(block)]
    |     ^
 
-error: only structures are supported
-  --> tests/compile_errors/options.rs:77:6
+error: a flattened structure only supports the options `block`, `borrow`, and `validate`
+  --> tests/compile_errors/options.rs:78:5
    |
-77 | enum NotStructure {
+78 |     #[tf(flatten, rename = "other")]
+   |     ^
+
+error: a flattened structure cannot be in a wrapper: nothing would tell that it is null, or unknown
+  --> tests/compile_errors/options.rs:85:12
+   |
+85 |     field: Value<StructEmpty>,
+   |            ^^^^^^^^^^^^^^^^^^
+
+error: a field without a name only supports the options `borrow`, and `validate`
+  --> tests/compile_errors/options.rs:89:22
+   |
+89 | struct FlattenMember(#[tf(flatten)] StructEmpty, i64);
+   |                      ^
+
+error: only structures are supported
+  --> tests/compile_errors/options.rs:99:6
+   |
+99 | enum NotStructure {
    |      ^^^^^^^^^^^^

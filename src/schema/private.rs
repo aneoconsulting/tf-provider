@@ -20,12 +20,17 @@ use std::{fmt, marker::PhantomData};
 
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
-    de::{DeserializeSeed, Error, Visitor, value::UnitDeserializer},
+    de::{
+        DeserializeSeed, Error, IgnoredAny, MapAccess, SeqAccess, Unexpected, Visitor,
+        value::UnitDeserializer,
+    },
+    ser::SerializeStruct,
 };
 
 use super::{
     ValueLike,
     sealed::{Foreign, is_optional_block},
+    types::StructType,
 };
 use crate::{
     encoding::de::decode,
@@ -43,8 +48,182 @@ pub fn required<T, E: Error>(value: Option<T>, name: &'static str) -> Result<T, 
     value.ok_or_else(|| E::missing_field(name))
 }
 
+/// Structure that derives `Schema`: its fields can be decoded one by one, among the ones of another structure
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be flattened",
+    note = "only a structure that derives `Schema`, and whose fields have names, can be flattened"
+)]
+pub trait Fields: StructType {
+    /// Names of its own fields, followed by all the names of each flattened structure
+    const PARTS: &'static [&'static [&'static str]];
+    /// All the names
+    const NAMES: &'static [&'static str] = AllNames::<Self>::NAMES;
+    /// Are some of the fields nested blocks
+    const HAS_BLOCKS: bool;
+    /// Does the last argument contain all the remaining ones
+    const VARIADIC: bool;
+
+    /// Fields that are already decoded
+    type Partial;
+
+    /// No field is decoded
+    fn start() -> Self::Partial;
+
+    /// Structure whose fields are all decoded
+    fn finish<E: Error>(partial: Self::Partial) -> Result<Self, E>;
+}
+
+/// See [`Fields`]
+pub trait SerializeFields: Fields {
+    /// Serialize all the fields, including the ones of the flattened structures
+    fn serialize_fields<S: SerializeStruct>(&self, state: &mut S) -> Result<(), S::Error>;
+}
+
+/// See [`Fields`]
+pub trait DeserializeFields<'de>: Fields {
+    /// Decode the value of the field whose name is at this index
+    fn decode_field<A: MapAccess<'de>>(
+        partial: &mut Self::Partial,
+        index: usize,
+        map: &mut A,
+    ) -> Result<(), A::Error>;
+
+    /// Decode all the fields, as the arguments of a function
+    ///
+    /// A structure that has blocks cannot be used for them.
+    fn decode_arguments<A: SeqAccess<'de>>(_seq: &mut A) -> Result<Self, A::Error> {
+        Err(A::Error::invalid_type(Unexpected::Seq, &"an object"))
+    }
+}
+
+/// Concatenation of the names, the length of an array being unable to depend on a generic type
+struct AllNames<T, const CAPACITY: usize = 0>(PhantomData<T>);
+
+impl<T: Fields, const CAPACITY: usize> AllNames<T, CAPACITY> {
+    /// The names beyond the capacity are ignored
+    const ARRAY: [&'static str; CAPACITY] = {
+        let mut names = [""; CAPACITY];
+        let mut index = 0;
+        while index < CAPACITY && index < Self::LEN {
+            let (part, name) = locate(T::PARTS, index);
+            names[index] = T::PARTS[part][name];
+            index += 1;
+        }
+        names
+    };
+    const LEN: usize = {
+        let (mut len, mut part) = (0, 0);
+        while part < T::PARTS.len() {
+            len += T::PARTS[part].len();
+            part += 1;
+        }
+        len
+    };
+}
+
+impl<T: Fields> AllNames<T> {
+    const NAMES: &'static [&'static str] = {
+        let names: &'static [&'static str] = match Self::LEN {
+            _ if T::PARTS.len() == 1 => T::PARTS[0],
+            0..=32 => &AllNames::<T, 32>::ARRAY,
+            33..=256 => &AllNames::<T, 256>::ARRAY,
+            257..=4096 => &AllNames::<T, 4096>::ARRAY,
+            _ => panic!("the structure has too many fields"),
+        };
+        names.split_at(Self::LEN).0
+    };
+}
+
+/// Position of a name of [`Fields::NAMES`]: index of the part, and index in this part
+pub const fn locate(parts: &[&[&str]], mut index: usize) -> (usize, usize) {
+    let mut part = 0;
+    while index >= parts[part].len() {
+        index -= parts[part].len();
+        part += 1;
+    }
+    (part, index)
+}
+
+/// Are the names of a flattened structure different from the previous ones
+pub const fn has_new_names<T: Fields>(part: usize) -> bool {
+    let (mut start, mut index) = (0, 0);
+    while index < part {
+        start += T::PARTS[index].len();
+        index += 1;
+    }
+    let mut index = 0;
+    while index < T::PARTS[part].len() {
+        let mut other = 0;
+        while other < start {
+            if same_name(T::NAMES[other], T::PARTS[part][index]) {
+                return false;
+            }
+            other += 1;
+        }
+        index += 1;
+    }
+    true
+}
+
+const fn same_name(left: &str, right: &str) -> bool {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < left.len() {
+        if left[index] != right[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// Decode a structure
+pub fn deserialize_struct<'de, T: DeserializeFields<'de>, D: Deserializer<'de>>(
+    name: &'static str,
+    deserializer: D,
+) -> Result<T, D::Error> {
+    let visitor = StructVisitor {
+        name,
+        ty: PhantomData,
+    };
+    deserializer.deserialize_struct(name, T::NAMES, visitor)
+}
+
+struct StructVisitor<T> {
+    name: &'static str,
+    ty: PhantomData<T>,
+}
+
+impl<'de, T: DeserializeFields<'de>> Visitor<'de> for StructVisitor<T> {
+    type Value = T;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "struct {}", self.name)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<T, A::Error> {
+        T::decode_arguments(&mut seq)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<T, A::Error> {
+        let mut partial = T::start();
+        while let Some(index) = map.next_key_seed(FieldNames(T::NAMES))? {
+            match index {
+                Some(index) => T::decode_field(&mut partial, index, &mut map)?,
+                None => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        T::finish(partial)
+    }
+}
+
 /// Get the index of the field
-pub struct FieldNames(pub &'static [&'static str]);
+struct FieldNames(&'static [&'static str]);
 
 impl<'de> DeserializeSeed<'de> for FieldNames {
     type Value = Option<usize>;

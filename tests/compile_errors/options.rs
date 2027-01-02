@@ -74,6 +74,28 @@ struct SerdeBlock {
 }
 
 #[derive(Schema)]
+struct FlattenOption {
+    #[tf(flatten, rename = "other")]
+    field: StructEmpty,
+}
+
+#[derive(Schema)]
+struct FlattenWrapper {
+    #[tf(flatten)]
+    field: Value<StructEmpty>,
+}
+
+#[derive(Schema)]
+struct FlattenMember(#[tf(flatten)] StructEmpty, i64);
+
+/// The fields of a structure that is not valid are not known: there are no other errors
+#[derive(Schema)]
+struct FlattenNotValid {
+    #[tf(flatten)]
+    field: Unknown,
+}
+
+#[derive(Schema)]
 enum NotStructure {
     Variant,
 }

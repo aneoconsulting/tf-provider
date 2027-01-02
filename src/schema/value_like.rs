@@ -53,6 +53,37 @@ use crate::{AttributePath, Diagnostics, value::Value};
 /// }
 /// ```
 ///
+/// The attributes and the blocks that are shared by several structures can be in another one, that is flattened:
+///
+/// ```
+/// use tf_provider::{schema::Schema, value::Value};
+///
+/// #[derive(Schema)]
+/// struct Network {
+///     /// Address of the interface
+///     address: Value<String>,
+/// }
+///
+/// #[derive(Schema)]
+/// struct Server {
+///     name: String,
+///     #[tf(flatten)]
+///     network: Network,
+/// }
+///
+/// // For Terraform, `address` is an attribute of the server
+/// let attributes = Schema::of::<Server>().block.attributes;
+/// assert!(attributes.contains_key("address") && !attributes.contains_key("network"));
+///
+/// let server: Server = serde_json::from_str(r#"{"name": "a", "address": "::1"}"#)?;
+/// assert_eq!(server.network.address, Value::Value("::1".into()));
+/// # Ok::<(), serde_json::Error>(())
+/// ```
+///
+/// The flattened structure also derives `Schema`, and is not in a wrapper: nothing would tell that it is null.
+/// If it has nested blocks, the field needs `#[tf(flatten, block)]`.
+/// Its description, its version, and its deprecation are ignored, but it is validated as usual.
+///
 /// With the derive macro, a field can also be converted by functions, with the annotations of serde:
 /// `with`, `serialize_with`, and `deserialize_with`. They receive the whole field.
 /// To convert the elements of a collection, or the content of a wrapper, use a structure that only has this field:

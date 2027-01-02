@@ -73,6 +73,43 @@ fn implementations(input: ParseStream) -> Result<TokenStream> {
         }
 
         #[automatically_derived]
+        impl #impl_generics ::tf_provider::__private::Fields for #ident #ty_generics #where_clause {
+            const PARTS: &'static [&'static [&'static str]] = &[&[]];
+            const HAS_BLOCKS: bool = false;
+            const VARIADIC: bool = false;
+            type Partial = ();
+
+            fn start() {}
+
+            fn finish<__E: ::tf_provider::__private::serde::de::Error>(
+                _: (),
+            ) -> ::std::result::Result<Self, __E> {
+                ::std::unimplemented!()
+            }
+        }
+
+        #[automatically_derived]
+        impl #impl_generics ::tf_provider::__private::SerializeFields for #ident #ty_generics #where_clause {
+            fn serialize_fields<__S: ::tf_provider::__private::serde::ser::SerializeStruct>(
+                &self,
+                _: &mut __S,
+            ) -> ::std::result::Result<(), __S::Error> {
+                ::std::unimplemented!()
+            }
+        }
+
+        #[automatically_derived]
+        impl #de_impl ::tf_provider::__private::DeserializeFields<'__de> for #ident #ty_generics #where_clause {
+            fn decode_field<__A: ::tf_provider::__private::serde::de::MapAccess<'__de>>(
+                _: &mut (),
+                _: usize,
+                _: &mut __A,
+            ) -> ::std::result::Result<(), __A::Error> {
+                ::std::unimplemented!()
+            }
+        }
+
+        #[automatically_derived]
         impl #impl_generics ::tf_provider::__private::serde::Serialize for #ident #ty_generics #where_clause {
             fn serialize<__S: ::tf_provider::__private::serde::Serializer>(
                 &self,
