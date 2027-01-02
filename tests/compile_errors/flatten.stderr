@@ -1,0 +1,314 @@
+error[E0277]: `Pair` cannot be flattened
+  --> tests/compile_errors/flatten.rs:28:11
+   |
+25 | #[derive(Schema)]
+   |          ------ in this derive macro expansion
+...
+28 |     pair: Pair,
+   |           ^^^^ the trait `Fields` is not implemented for `Pair`
+   |
+   = note: only a structure that derives `Schema`, and whose fields have names, can be flattened
+   = help: the following other types implement trait `Fields`:
+             Blocks
+             BlocksInAttribute
+             FlattenedBlocks
+             Network
+             NotLast
+             SameName
+             SameNameAfter
+             Tuple
+           and $N others
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Pair` cannot be flattened
+  --> tests/compile_errors/flatten.rs:25:10
+   |
+25 | #[derive(Schema)]
+   |          ^^^^^^ within `_::__Partial`, the trait `Fields` is not implemented for `Pair`
+   |
+   = note: only a structure that derives `Schema`, and whose fields have names, can be flattened
+   = help: the following other types implement trait `Fields`:
+             Blocks
+             BlocksInAttribute
+             FlattenedBlocks
+             Network
+             NotLast
+             SameName
+             SameNameAfter
+             Tuple
+           and $N others
+note: required because it appears within the type `_::__Partial`
+  --> tests/compile_errors/flatten.rs:25:10
+   |
+25 | #[derive(Schema)]
+   |          ^^^^^^
+note: required by a bound in `Fields::Partial`
+  --> src/schema/private.rs
+   |
+   |     type Partial;
+   |     ^^^^^^^^^^^^^ required by this bound in `Fields::Partial`
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Pair` cannot be flattened
+  --> tests/compile_errors/flatten.rs:25:10
+   |
+25 | #[derive(Schema)]
+   |          ^^^^^^ within `_::__Partial`, the trait `Fields` is not implemented for `Pair`
+   |
+   = note: only a structure that derives `Schema`, and whose fields have names, can be flattened
+   = help: the following other types implement trait `Fields`:
+             Blocks
+             BlocksInAttribute
+             FlattenedBlocks
+             Network
+             NotLast
+             SameName
+             SameNameAfter
+             Tuple
+           and $N others
+note: required because it appears within the type `_::__Partial`
+  --> tests/compile_errors/flatten.rs:25:10
+   |
+25 | #[derive(Schema)]
+   |          ^^^^^^
+   = note: the return type of a function must have a statically known size
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Pair` cannot be flattened
+  --> tests/compile_errors/flatten.rs:28:11
+   |
+28 |     pair: Pair,
+   |           ^^^^ the trait `Fields` is not implemented for `Pair`
+   |
+   = note: only a structure that derives `Schema`, and whose fields have names, can be flattened
+   = help: the following other types implement trait `Fields`:
+             Blocks
+             BlocksInAttribute
+             FlattenedBlocks
+             Network
+             NotLast
+             SameName
+             SameNameAfter
+             Tuple
+           and $N others
+
+error[E0080]: evaluation of constant value failed
+  --> tests/compile_errors/flatten.rs:35:14
+   |
+35 |     network: Network,
+   |              ^^^^^^^ evaluation panicked: a field of this structure has the same name as a previous field
+
+error[E0080]: evaluation of constant value failed
+  --> tests/compile_errors/flatten.rs:41:14
+   |
+41 |     network: Network,
+   |              ^^^^^^^ evaluation panicked: a field of this structure has the same name as a previous field
+
+error[E0080]: evaluation of constant value failed
+  --> tests/compile_errors/flatten.rs:50:13
+   |
+50 |     second: Network,
+   |             ^^^^^^^ evaluation panicked: a field of this structure has the same name as a previous field
+
+error[E0080]: evaluation of constant value failed
+  --> tests/compile_errors/flatten.rs:56:14
+   |
+56 |     numbers: Variadic,
+   |              ^^^^^^^^ evaluation panicked: only the last field can be variadic
+
+error[E0080]: evaluation of constant value failed
+  --> tests/compile_errors/flatten.rs:63:13
+   |
+63 |     blocks: WithBlocks,
+   |             ^^^^^^^^^^ evaluation panicked: the flattened structure has nested blocks: use `#[tf(flatten, block)]`
+
+error[E0277]: the trait bound `Pair: StructType` is not satisfied
+  --> tests/compile_errors/flatten.rs:28:11
+   |
+28 |     pair: Pair,
+   |           ^^^^
+   |           |
+   |           the trait `StructType` is not implemented for `Pair`
+   |           required by a bound introduced by this call
+   |
+   = help: the following other types implement trait `StructType`:
+             Blocks
+             BlocksInAttribute
+             FlattenedBlocks
+             Network
+             NotLast
+             SameName
+             SameNameAfter
+             StructEmpty
+           and $N others
+note: required by a bound in `FieldVisitor::<'_, S>::flatten`
+  --> src/schema/types.rs
+   |
+   |     pub fn flatten<T: StructType>(self) -> Self {
+   |                       ^^^^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::flatten`
+
+error[E0277]: the trait bound `Pair: StructType` is not satisfied
+  --> tests/compile_errors/flatten.rs:28:11
+   |
+28 |     pair: Pair,
+   |           ^^^^ the trait `StructType` is not implemented for `Pair`
+   |
+   = help: the following other types implement trait `StructType`:
+             Blocks
+             BlocksInAttribute
+             FlattenedBlocks
+             Network
+             NotLast
+             SameName
+             SameNameAfter
+             StructEmpty
+           and $N others
+note: required by a bound in `start`
+  --> src/schema/private.rs
+   |
+   | pub trait Fields: StructType {
+   |                   ^^^^^^^^^^ required by this bound in `Fields::start`
+...
+   |     fn start() -> Self::Partial;
+   |        ----- required by a bound in this associated function
+
+error[E0277]: `Pair` cannot be flattened
+  --> tests/compile_errors/flatten.rs:25:10
+   |
+25 |   #[derive(Schema)]
+   |            ^-----
+   |            |
+   |  __________in this derive macro expansion
+   | |
+26 | | struct Tuple {
+27 | |     #[tf(flatten)]
+28 | |     pair: Pair,
+   | |______________^ the trait `Fields` is not implemented for `Pair`
+   |
+   = note: only a structure that derives `Schema`, and whose fields have names, can be flattened
+   = help: the following other types implement trait `Fields`:
+             Blocks
+             BlocksInAttribute
+             FlattenedBlocks
+             Network
+             NotLast
+             SameName
+             SameNameAfter
+             Tuple
+           and $N others
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Pair` cannot be flattened
+  --> tests/compile_errors/flatten.rs:25:10
+   |
+25 | #[derive(Schema)]
+   |          ^^^^^^ within `_::__Partial`, the trait `Fields` is not implemented for `Pair`
+   |
+   = note: only a structure that derives `Schema`, and whose fields have names, can be flattened
+   = help: the following other types implement trait `Fields`:
+             Blocks
+             BlocksInAttribute
+             FlattenedBlocks
+             Network
+             NotLast
+             SameName
+             SameNameAfter
+             Tuple
+           and $N others
+note: required because it appears within the type `_::__Partial`
+  --> tests/compile_errors/flatten.rs:25:10
+   |
+25 | #[derive(Schema)]
+   |          ^^^^^^
+   = note: structs must have a statically known size to be initialized
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `Pair` cannot be flattened
+  --> tests/compile_errors/flatten.rs:25:10
+   |
+25 | #[derive(Schema)]
+   |          ^^^^^^ within `_::__Partial`, the trait `Fields` is not implemented for `Pair`
+   |
+   = note: only a structure that derives `Schema`, and whose fields have names, can be flattened
+   = help: the following other types implement trait `Fields`:
+             Blocks
+             BlocksInAttribute
+             FlattenedBlocks
+             Network
+             NotLast
+             SameName
+             SameNameAfter
+             Tuple
+           and $N others
+note: required because it appears within the type `_::__Partial`
+  --> tests/compile_errors/flatten.rs:25:10
+   |
+25 | #[derive(Schema)]
+   |          ^^^^^^
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Pair: SerializeFields` is not satisfied
+  --> tests/compile_errors/flatten.rs:28:11
+   |
+25 | #[derive(Schema)]
+   |          ------ in this derive macro expansion
+...
+28 |     pair: Pair,
+   |           ^^^^ the trait `SerializeFields` is not implemented for `Pair`
+   |
+   = help: the following other types implement trait `SerializeFields`:
+             Blocks
+             BlocksInAttribute
+             FlattenedBlocks
+             Network
+             NotLast
+             SameName
+             SameNameAfter
+             Tuple
+           and $N others
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Pair: DeserializeFields<'__de>` is not satisfied
+  --> tests/compile_errors/flatten.rs:28:11
+   |
+28 |     pair: Pair,
+   |           ^^^^ the trait `DeserializeFields<'__de>` is not implemented for `Pair`
+   |
+   = help: the following other types implement trait `DeserializeFields<'de>`:
+             Blocks
+             BlocksInAttribute
+             FlattenedBlocks
+             Network
+             NotLast
+             SameName
+             SameNameAfter
+             Tuple
+           and $N others
+
+error[E0277]: `StructWithBlocks<FlattenedBlocks>` cannot be used as an attribute
+  --> tests/compile_errors/flatten.rs:69:16
+   |
+67 | #[derive(Schema)]
+   |          ------ in this derive macro expansion
+68 | struct BlocksInAttribute {
+69 |     attribute: Value<FlattenedBlocks>,
+   |                ^^^^^ the trait `schema::sealed::AsAttribute` is not implemented for `StructWithBlocks<FlattenedBlocks>`
+   |
+   = note: if it is a structure with nested blocks, it can only be used as a block: add `#[tf(block)]` to the field
+   = help: the following other types implement trait `schema::sealed::AsAttribute`:
+             Dynamic<T>
+             Struct<T>
+             bool
+             schema::sealed::Untyped
+             std::string::String
+             tf_provider::schema::types::List<T>
+             tf_provider::schema::types::Map<T>
+             tf_provider::schema::types::Object<T>
+           and $N others
+   = note: required for `tf_provider::value::Value<FlattenedBlocks>` to implement `AttributeLike`
+note: required by a bound in `FieldVisitor::<'_, S>::attribute`
+  --> src/schema/types.rs
+   |
+   |     pub fn attribute<T: AttributeLike>(self, info: AttributeInfo, get: impl Fn(&S) -> &T) -> Self {
+   |                         ^^^^^^^^^^^^^ required by this bound in `FieldVisitor::<'_, S>::attribute`
+   = note: this error originates in the derive macro `Schema` (in Nightly builds, run with -Z macro-backtrace for more info)

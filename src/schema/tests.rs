@@ -574,6 +574,277 @@ fn foreign_types() {
     assert_eq!(null_or_unknown, [None, None]);
 }
 
+/// The fields of a flattened structure are at the same level as the others
+#[test]
+fn flatten() {
+    fn seen(_: &Network, diags: &mut Diagnostics, path: AttributePath) {
+        diags.error_short("network", path);
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    struct Options<'a, T> {
+        /// An option
+        option: Value<T>,
+        #[tf(borrow)]
+        text: &'a str,
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    #[tf(validate = seen)]
+    struct Network<'a> {
+        /// An address
+        #[tf(rename = "address", sensitive)]
+        ip: ValueString<'a>,
+        #[tf(flatten, borrow)]
+        options: Options<'a, Even>,
+        #[tf(write_only)]
+        secret: Value<i64>,
+        #[tf(block)]
+        ports: Vec<Port>,
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    struct Empty {}
+    // It is public, contrary to what it contains
+    #[derive(Debug, PartialEq, Schema)]
+    pub struct Server<'a> {
+        #[tf(flatten, block, borrow, validate = seen)]
+        network: Network<'a>,
+        name: String,
+        #[tf(flatten)]
+        empty: Empty,
+        #[tf(flatten)]
+        last: Leaf,
+    }
+    // The same without `flatten`
+    #[derive(Debug, PartialEq, Schema)]
+    struct Expected<'a> {
+        /// An address
+        #[tf(sensitive)]
+        address: ValueString<'a>,
+        /// An option
+        option: Value<Even>,
+        text: &'a str,
+        #[tf(write_only)]
+        secret: Value<i64>,
+        #[tf(block)]
+        ports: Vec<Port>,
+        name: String,
+        even: Value<Even>,
+    }
+    assert_eq!(Schema::of::<Server>(), Schema::of::<Expected>());
+
+    let json = json!({
+        "address": "::1", "option": 1, "text": "a", "secret": null,
+        "ports": [{"number": 80, "type": null}], "name": "b", "even": 3,
+    });
+    let data = rmp_serde::to_vec_named(&json).unwrap();
+    let raw = RawValue::MessagePack(data);
+    let mut diags = Diagnostics::default();
+    let server: Server = raw.deserialize(&mut diags).unwrap();
+    assert_eq!(server.network.options.text, "a");
+    assert_eq!(server.last.even, Value::Value(Even(3)));
+    assert_eq!(serde_json::to_value(&server).unwrap(), json);
+    assert_eq!(
+        RawValue::serialize(&mut diags, &server)
+            .unwrap()
+            .deserialize(&mut diags),
+        Some(server)
+    );
+
+    let server: Server = raw.deserialize(&mut diags).unwrap();
+    check_errors(
+        &server,
+        &[
+            ("option", "odd"),
+            ("", "network"),
+            ("", "network"),
+            ("even", "odd"),
+        ],
+    );
+
+    // The errors have the same path as the other fields
+    for name in ["address", "option", "text", "ports", "name", "even"] {
+        let mut json = json.clone();
+        json[name] = json!({"unexpected": 1});
+        let raw = RawValue::MessagePack(rmp_serde::to_vec_named(&json).unwrap());
+        assert_eq!(raw.deserialize::<Server>(&mut diags), None);
+        let diag = diags.errors.pop().unwrap();
+        assert_eq!(diag.attribute.steps[0], AttributePath::new(name).steps[0]);
+
+        json.as_object_mut().unwrap().remove(name);
+        let json = json.to_string();
+        let error = serde_json::from_str::<Expected>(&json).unwrap_err();
+        let flattened = serde_json::from_str::<Server>(&json).unwrap_err();
+        assert_eq!(flattened.to_string(), error.to_string());
+    }
+    assert!(diags.errors.is_empty());
+}
+
+/// The fields of the flattened structure are also the attributes of a dynamic value
+#[test]
+fn flatten_dynamic() {
+    #[derive(Debug, Clone, PartialEq, Schema)]
+    struct Inner {
+        number: Value<i64>,
+        any: Value<Dynamic<ValueAny>>,
+    }
+    #[derive(Debug, Clone, PartialEq, Schema)]
+    struct Outer<T> {
+        #[tf(flatten)]
+        inner: T,
+        text: Value<String>,
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    struct State {
+        dynamic: Value<Dynamic<Outer<Inner>>>,
+        nested: Value<Vec<Outer<Inner>>>,
+    }
+    let outer = Outer {
+        inner: Inner {
+            number: Value::Value(1),
+            any: Value::Value(Dynamic::new(ValueAny::String("a".into()))),
+        },
+        text: Value::Null,
+    };
+    let state = State {
+        dynamic: Value::Value(Dynamic::new(outer.clone())),
+        nested: Value::Value(vec![outer]),
+    };
+    let mut diags = Diagnostics::default();
+    let raw = RawValue::serialize(&mut diags, &state).unwrap();
+    assert_eq!(raw.deserialize(&mut diags), Some(state));
+}
+
+/// The arguments of the flattened structure are at the position of the field
+#[test]
+fn flatten_arguments() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct Pair {
+        left: i64,
+        right: String,
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    struct Rest {
+        flag: bool,
+        #[tf(variadic)]
+        numbers: Vec<i64>,
+    }
+    #[derive(Debug, PartialEq, Schema)]
+    struct Arguments {
+        first: i64,
+        #[tf(flatten)]
+        pair: Pair,
+        #[tf(flatten)]
+        rest: Rest,
+    }
+    let schema = crate::schema::FunctionSchema::of::<Arguments, i64>("");
+    let names = schema.parameters.iter().chain(&schema.variadic);
+    let names: Vec<_> = names.map(|parameter| &*parameter.name).collect();
+    assert_eq!(names, ["first", "left", "right", "flag", "numbers"]);
+
+    let arguments: Arguments = serde_json::from_value(json!([1, 2, "a", true, 3, 4])).unwrap();
+    let pair = Pair {
+        left: 2,
+        right: "a".into(),
+    };
+    let rest = Rest {
+        flag: true,
+        numbers: vec![3, 4],
+    };
+    let expected = Arguments {
+        first: 1,
+        pair,
+        rest,
+    };
+    assert_eq!(arguments, expected);
+    assert!(serde_json::from_value::<Arguments>(json!([1, 2])).is_err());
+}
+
+/// Conversion of a text to, and from, a type that does not support serde
+mod hexadecimal {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Color(pub u32);
+
+    pub fn serialize<S: Serializer>(color: &Color, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&format_args!("{:06x}", color.0))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Color, D::Error> {
+        let text = <&str>::deserialize(deserializer)?;
+        let color = u32::from_str_radix(text, 16).map_err(D::Error::custom)?;
+        Ok(Color(color))
+    }
+}
+
+#[test]
+fn conversions() {
+    use hexadecimal::Color;
+    use serde::{Deserializer, Serializer};
+
+    fn negate<S: Serializer>(value: &Value<i64>, serializer: S) -> Result<S::Ok, S::Error> {
+        value.map(|value| -value).serialize(serializer)
+    }
+    fn length<'de: 'a, 'a, T: From<&'a str>, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<(T, usize), D::Error> {
+        let text = <&str>::deserialize(deserializer)?;
+        Ok((text.into(), text.len()))
+    }
+    fn first<T: Serialize, S: Serializer>(
+        value: &(T, usize),
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.0.serialize(serializer)
+    }
+
+    #[derive(Debug, PartialEq, Schema)]
+    struct Pair(#[serde(serialize_with = "negate")] Value<i64>, Value<i64>);
+    #[derive(Debug, PartialEq, Schema)]
+    struct State<'a, T: From<&'a str> + Serialize> {
+        #[tf(required, type = types::String)]
+        #[serde(with = "hexadecimal")]
+        color: Color,
+        #[serde(serialize_with = "negate")]
+        negated: Value<i64>,
+        pair: Pair,
+        #[tf(required, borrow, type = types::String)]
+        #[serde(serialize_with = "first", deserialize_with = "length::<T, _>")]
+        text: (T, usize),
+        borrowed: &'a str,
+    }
+
+    let data = |color: serde_json::Value| {
+        let json =
+            json!({"color": color, "negated": 1, "pair": [2, 3], "text": "abc", "borrowed": "a"});
+        RawValue::MessagePack(rmp_serde::to_vec_named(&json).unwrap())
+    };
+    let mut diags = Diagnostics::default();
+    let raw = data(json!("00ff7f"));
+    let state: State<&str> = raw.deserialize(&mut diags).unwrap();
+    let expected = State {
+        color: Color(0xff7f),
+        negated: Value::Value(1),
+        pair: Pair(Value::Value(2), Value::Value(3)),
+        text: ("abc", 3),
+        borrowed: "a",
+    };
+    assert_eq!(state, expected);
+    let json =
+        json!({"color": "00ff7f", "negated": -1, "pair": [-2, 3], "text": "abc", "borrowed": "a"});
+    assert_eq!(serde_json::to_value(&state).unwrap(), json);
+
+    // The functions are not called for the values that are refused by the schema
+    for (color, error) in [
+        (json!(null), "the value is required"),
+        (json!("x"), "invalid digit found in string"),
+    ] {
+        let raw = data(color);
+        assert_eq!(raw.deserialize::<State<&str>>(&mut diags), None);
+        let diag = diags.errors.pop().unwrap();
+        assert_eq!(diag.attribute, AttributePath::new("color"));
+        assert!(diag.summary.contains(error), "{}", diag.summary);
+    }
+}
+
 /// The pointers have the type of their content, even if it is not sized
 #[test]
 fn pointers() {

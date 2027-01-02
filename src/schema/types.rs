@@ -248,6 +248,15 @@ impl<S> FieldVisitor<'_, S> {
         })
     }
 
+    /// Visit all the fields of another structure, that are at the same level
+    ///
+    /// They are not validated: the macro validates the whole structure, that can have its own rules.
+    #[doc(hidden)]
+    pub fn flatten<T: StructType>(self) -> Self {
+        T::fields(FieldVisitor(&mut |field, _| (self.0)(field, &|_, _, _| {})));
+        self
+    }
+
     fn field<T: ValueLike>(
         self,
         name: &'static str,

@@ -40,8 +40,56 @@ error: this name is already used
 42 |     other: Value<String>,
    |     ^^^^^
 
-error: only structures are supported
-  --> tests/compile_errors/options.rs:46:6
+error: expected `with`, `serialize_with`, or `deserialize_with`: the others could change the names, or the structure, of what is in the schema
+  --> tests/compile_errors/options.rs:47:13
    |
-46 | enum NotStructure {
+47 |     #[serde(skip)]
+   |             ^^^^
+
+error: use `#[tf(rename = "...")]` instead
+  --> tests/compile_errors/options.rs:53:13
+   |
+53 |     #[serde(rename = "other")]
+   |             ^^^^^^
+
+error: the annotations of serde are only supported on the fields
+  --> tests/compile_errors/options.rs:58:1
+   |
+58 | #[serde(deny_unknown_fields)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: the field already has a function for this conversion
+  --> tests/compile_errors/options.rs:65:30
+   |
+65 |     #[serde(with = "module", serialize_with = "function")]
+   |                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: a block only supports the options `borrow`, `rename`, `description`, and `validate`
+  --> tests/compile_errors/options.rs:71:5
+   |
+71 |     #[tf(block)]
+   |     ^
+
+error: a flattened structure only supports the options `block`, `borrow`, and `validate`
+  --> tests/compile_errors/options.rs:78:5
+   |
+78 |     #[tf(flatten, rename = "other")]
+   |     ^
+
+error: a flattened structure cannot be in a wrapper: nothing would tell that it is null, or unknown
+  --> tests/compile_errors/options.rs:85:12
+   |
+85 |     field: Value<StructEmpty>,
+   |            ^^^^^^^^^^^^^^^^^^
+
+error: a field without a name only supports the options `borrow`, and `validate`
+  --> tests/compile_errors/options.rs:89:22
+   |
+89 | struct FlattenMember(#[tf(flatten)] StructEmpty, i64);
+   |                      ^
+
+error: only structures are supported
+  --> tests/compile_errors/options.rs:99:6
+   |
+99 | enum NotStructure {
    |      ^^^^^^^^^^^^

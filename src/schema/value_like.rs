@@ -53,6 +53,68 @@ use crate::{AttributePath, Diagnostics, value::Value};
 /// }
 /// ```
 ///
+/// The attributes and the blocks that are shared by several structures can be in another one, that is flattened:
+///
+/// ```
+/// use tf_provider::{schema::Schema, value::Value};
+///
+/// #[derive(Schema)]
+/// struct Network {
+///     /// Address of the interface
+///     address: Value<String>,
+/// }
+///
+/// #[derive(Schema)]
+/// struct Server {
+///     name: String,
+///     #[tf(flatten)]
+///     network: Network,
+/// }
+///
+/// // For Terraform, `address` is an attribute of the server
+/// let attributes = Schema::of::<Server>().block.attributes;
+/// assert!(attributes.contains_key("address") && !attributes.contains_key("network"));
+///
+/// let server: Server = serde_json::from_str(r#"{"name": "a", "address": "::1"}"#)?;
+/// assert_eq!(server.network.address, Value::Value("::1".into()));
+/// # Ok::<(), serde_json::Error>(())
+/// ```
+///
+/// The flattened structure also derives `Schema`, and is not in a wrapper: nothing would tell that it is null.
+/// If it has nested blocks, the field needs `#[tf(flatten, block)]`.
+/// Its description, its version, and its deprecation are ignored, but it is validated as usual.
+///
+/// With the derive macro, a field can also be converted by functions, with the annotations of serde:
+/// `with`, `serialize_with`, and `deserialize_with`. They receive the whole field.
+/// To convert the elements of a collection, or the content of a wrapper, use a structure that only has this field:
+///
+/// ```
+/// use tf_provider::{schema::Schema, value::Value};
+///
+/// /// Text that is always in lowercase in Rust
+/// #[derive(Debug, PartialEq, Schema)]
+/// struct Lowercase(#[serde(deserialize_with = "lowercase")] String);
+///
+/// fn lowercase<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+///     let text: String = serde::Deserialize::deserialize(deserializer)?;
+///     Ok(text.to_lowercase())
+/// }
+///
+/// #[derive(Schema)]
+/// struct Server {
+///     #[serde(deserialize_with = "lowercase")]
+///     host: String,
+///     aliases: Value<Vec<Lowercase>>,
+/// }
+///
+/// let server: Server = serde_json::from_str(r#"{"host": "A", "aliases": ["B"]}"#)?;
+/// assert_eq!(server.host, "a");
+/// assert_eq!(server.aliases, Value::Value(vec![Lowercase("b".into())]));
+/// # Ok::<(), serde_json::Error>(())
+/// ```
+///
+/// The other annotations of serde are refused, as the value would not match the schema.
+///
 /// | Type              | Null | Unknown | Default constraint | As a block   |
 /// |-------------------|------|---------|--------------------|--------------|
 /// | `T`               | no   | no      | required           | exactly once |
