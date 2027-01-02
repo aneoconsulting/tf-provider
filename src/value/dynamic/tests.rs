@@ -426,7 +426,7 @@ fn written_numbers() {
             };
             let sent = decode::<Vec<Dynamic<Number>>>(&raw::to_vec(&values).unwrap()).unwrap();
             assert_eq!(sent, values);
-            assert_eq!(sent[0].value.as_str(), text);
+            assert_eq!(sent[0].value.to_string(), text);
         }
         let single = encode(number.clone(), &value);
         let decoded = decode::<Value<Number>>(&single).unwrap();
