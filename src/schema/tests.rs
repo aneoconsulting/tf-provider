@@ -15,9 +15,13 @@
 // limitations under the License.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt::Debug,
     net::IpAddr,
+    num::{NonZeroI64, NonZeroU16},
+    path::Path,
+    sync::Arc,
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -448,6 +452,59 @@ fn required() {
     assert_eq!(raw.deserialize::<State>(&mut diags), None);
     assert!(diags.errors[0].summary.starts_with("the value is required"));
     assert_eq!(diags.errors[0].attribute, AttributePath::new("value"));
+}
+
+/// The pointers have the type of their content, even if it is not sized
+#[test]
+fn pointers() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct State<'a> {
+        text: &'a str,
+        path: &'a Path,
+        boxed: Box<str>,
+        boxed_path: Box<Path>,
+        shared: Arc<str>,
+        maybe: Value<Arc<str>>,
+        cow: Value<Cow<'a, Path>>,
+    }
+    for attribute in Schema::of::<State>().block.attributes.values() {
+        assert_eq!(attribute.attr_type, AttributeType::String);
+    }
+    let state = State {
+        text: "a",
+        path: Path::new("b"),
+        boxed: "c".into(),
+        boxed_path: Path::new("d").into(),
+        shared: "e".into(),
+        maybe: Value::Null,
+        cow: Value::Value(Path::new("f").into()),
+    };
+    let mut diags = Diagnostics::default();
+    let raw = RawValue::serialize(&mut diags, &state).unwrap();
+    assert_eq!(raw.deserialize(&mut diags), Some(state));
+
+    assert_eq!(error_paths(&Arc::new(vec![Even(0), Even(1)])), ["[1]"]);
+}
+
+/// Zero is refused when the value is decoded
+#[test]
+fn non_zero() {
+    #[derive(Debug, PartialEq, Schema)]
+    struct State {
+        port: NonZeroU16,
+        offset: Value<NonZeroI64>,
+    }
+    for attribute in Schema::of::<State>().block.attributes.values() {
+        assert_eq!(attribute.attr_type, AttributeType::Number);
+    }
+    let state: State = json_round_trip(json!({"port": 80, "offset": -1}));
+    assert_eq!(state.port.get(), 80);
+
+    let mut diags = Diagnostics::default();
+    let raw = RawValue::Json(br#"{"port": 0, "offset": null}"#.to_vec());
+    assert_eq!(raw.deserialize::<State>(&mut diags), None);
+    assert_eq!(diags.errors[0].attribute, AttributePath::new("port"));
+    assert!(diags.errors[0].summary.contains("nonzero"));
 }
 
 /// All the Terraform types have a name, including the ones that are usual Rust types

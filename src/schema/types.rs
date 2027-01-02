@@ -44,7 +44,7 @@
 //! | In Terraform     | In this module                         | Usual Rust types               |
 //! |------------------|----------------------------------------|--------------------------------|
 //! | `string`         | [`String`]                             | `String`, `&str`, `IpAddr`     |
-//! | `number`         | [`Number`]                             | `i64`, `u16`, `f64`            |
+//! | `number`         | [`Number`]                             | `i64`, `NonZeroU16`, `f64`     |
 //! | `bool`           | [`Bool`]                               | `bool`                         |
 //! | `list(T)`        | [`List<T>`](List)                      | `Vec<T>`                       |
 //! | `set(T)`         | [`Set<T>`](Set)                        | `HashSet<T>`, `BTreeSet<T>`    |
@@ -54,6 +54,9 @@
 //! | `dynamic`        | [`Dynamic`]                            | none                           |
 //!
 //! `T` is either a type of this module, or a Rust type: `List<Number>` and `List<u16>` are the same for Terraform.
+//!
+//! A reference, a [`Box`], an [`Arc`](std::sync::Arc), or a [`Cow`](std::borrow::Cow) has the type of its content:
+//! `Arc<str>` is a `string`.
 
 use std::marker::PhantomData;
 

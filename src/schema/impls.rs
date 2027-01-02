@@ -21,7 +21,9 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     convert::Infallible,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
-    path::PathBuf,
+    num::NonZero,
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use serde::Serialize;
@@ -45,11 +47,21 @@ macro_rules! schema_type {
 }
 
 schema_type! {
-    String: String, str, char, PathBuf;
+    String: String, str, char, PathBuf, Path;
     String: IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6;
-    Number: i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize, f32, f64;
+    Number: f32, f64;
     Bool: bool;
 }
+
+macro_rules! schema_integer {
+    ($($ty:ty),*) => {
+        schema_type! { Number: $($ty, NonZero<$ty>),*; }
+    };
+}
+
+schema_integer!(
+    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
+);
 
 impl ValueLike for StructEmpty {
     type Type = Struct<Self>;
@@ -94,7 +106,8 @@ macro_rules! schema_pointer {
 }
 
 schema_pointer!(
-    [Sized] Box<T>,
+    [?Sized] Box<T>,
+    [?Sized] Arc<T>,
     [?Sized] &T,
     [ToOwned + ?Sized] Cow<'_, T>,
 );
