@@ -574,6 +574,93 @@ fn foreign_types() {
     assert_eq!(null_or_unknown, [None, None]);
 }
 
+/// Conversion of a text to, and from, a type that does not support serde
+mod hexadecimal {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Color(pub u32);
+
+    pub fn serialize<S: Serializer>(color: &Color, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&format_args!("{:06x}", color.0))
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Color, D::Error> {
+        let text = <&str>::deserialize(deserializer)?;
+        let color = u32::from_str_radix(text, 16).map_err(D::Error::custom)?;
+        Ok(Color(color))
+    }
+}
+
+#[test]
+fn conversions() {
+    use hexadecimal::Color;
+    use serde::{Deserializer, Serializer};
+
+    fn negate<S: Serializer>(value: &Value<i64>, serializer: S) -> Result<S::Ok, S::Error> {
+        value.map(|value| -value).serialize(serializer)
+    }
+    fn length<'de: 'a, 'a, T: From<&'a str>, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<(T, usize), D::Error> {
+        let text = <&str>::deserialize(deserializer)?;
+        Ok((text.into(), text.len()))
+    }
+    fn first<T: Serialize, S: Serializer>(
+        value: &(T, usize),
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.0.serialize(serializer)
+    }
+
+    #[derive(Debug, PartialEq, Schema)]
+    struct Pair(#[serde(serialize_with = "negate")] Value<i64>, Value<i64>);
+    #[derive(Debug, PartialEq, Schema)]
+    struct State<'a, T: From<&'a str> + Serialize> {
+        #[tf(required, type = types::String)]
+        #[serde(with = "hexadecimal")]
+        color: Color,
+        #[serde(serialize_with = "negate")]
+        negated: Value<i64>,
+        pair: Pair,
+        #[tf(required, borrow, type = types::String)]
+        #[serde(serialize_with = "first", deserialize_with = "length::<T, _>")]
+        text: (T, usize),
+        borrowed: &'a str,
+    }
+
+    let data = |color: serde_json::Value| {
+        let json =
+            json!({"color": color, "negated": 1, "pair": [2, 3], "text": "abc", "borrowed": "a"});
+        RawValue::MessagePack(rmp_serde::to_vec_named(&json).unwrap())
+    };
+    let mut diags = Diagnostics::default();
+    let raw = data(json!("00ff7f"));
+    let state: State<&str> = raw.deserialize(&mut diags).unwrap();
+    let expected = State {
+        color: Color(0xff7f),
+        negated: Value::Value(1),
+        pair: Pair(Value::Value(2), Value::Value(3)),
+        text: ("abc", 3),
+        borrowed: "a",
+    };
+    assert_eq!(state, expected);
+    let json =
+        json!({"color": "00ff7f", "negated": -1, "pair": [-2, 3], "text": "abc", "borrowed": "a"});
+    assert_eq!(serde_json::to_value(&state).unwrap(), json);
+
+    // The functions are not called for the values that are refused by the schema
+    for (color, error) in [
+        (json!(null), "the value is required"),
+        (json!("x"), "invalid digit found in string"),
+    ] {
+        let raw = data(color);
+        assert_eq!(raw.deserialize::<State<&str>>(&mut diags), None);
+        let diag = diags.errors.pop().unwrap();
+        assert_eq!(diag.attribute, AttributePath::new("color"));
+        assert!(diag.summary.contains(error), "{}", diag.summary);
+    }
+}
+
 /// The pointers have the type of their content, even if it is not sized
 #[test]
 fn pointers() {

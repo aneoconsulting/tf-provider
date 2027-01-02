@@ -118,6 +118,56 @@ impl<'de, Y: ValueLike, V: Deserialize<'de>> DeserializeSeed<'de> for Seed<Y, V>
     }
 }
 
+impl<Y, V> Seed<Y, V> {
+    /// Same decoding, for a value of type `W`
+    pub fn with<W>(self) -> Seed<Y, W> {
+        Seed(PhantomData)
+    }
+}
+
+/// Structure whose field `INDEX`, of type `T`, is serialized by a function
+pub trait SerializeWith<T, const INDEX: usize> {
+    /// Call the function
+    fn serialize_with<S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error>;
+}
+
+/// Structure whose field `INDEX`, of type `T`, is deserialized by a function
+pub trait DeserializeWith<'de, T, const INDEX: usize> {
+    /// Call the function
+    fn deserialize_with<D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error>;
+}
+
+/// Field `INDEX` of the structure `S`, that is converted by a function
+pub struct Converted<S, T, const INDEX: usize> {
+    /// Value, or reference to it to serialize it
+    pub value: T,
+    structure: PhantomData<S>,
+}
+
+impl<S, T, const INDEX: usize> Converted<S, T, INDEX> {
+    /// Field to convert
+    pub fn new(value: T) -> Self {
+        Self {
+            value,
+            structure: PhantomData,
+        }
+    }
+}
+
+impl<S: SerializeWith<T, INDEX>, T, const INDEX: usize> Serialize for Converted<S, &T, INDEX> {
+    fn serialize<Z: Serializer>(&self, serializer: Z) -> Result<Z::Ok, Z::Error> {
+        S::serialize_with(self.value, serializer)
+    }
+}
+
+impl<'de, S: DeserializeWith<'de, T, INDEX>, T, const INDEX: usize> Deserialize<'de>
+    for Converted<S, T, INDEX>
+{
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        S::deserialize_with(deserializer).map(Self::new)
+    }
+}
+
 /// Encoding of a nested block
 pub struct BlockRef<'a, T>(pub &'a T);
 

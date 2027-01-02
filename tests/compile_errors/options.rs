@@ -43,6 +43,37 @@ struct SameName {
 }
 
 #[derive(Schema)]
+struct SerdeAnnotation {
+    #[serde(skip)]
+    field: Value<String>,
+}
+
+#[derive(Schema)]
+struct SerdeRename {
+    #[serde(rename = "other")]
+    field: Value<String>,
+}
+
+#[derive(Schema)]
+#[serde(deny_unknown_fields)]
+struct SerdeStructure {
+    field: Value<String>,
+}
+
+#[derive(Schema)]
+struct SerdeTwice {
+    #[serde(with = "module", serialize_with = "function")]
+    field: Value<String>,
+}
+
+#[derive(Schema)]
+struct SerdeBlock {
+    #[tf(block)]
+    #[serde(with = "module")]
+    field: Value<StructEmpty>,
+}
+
+#[derive(Schema)]
 enum NotStructure {
     Variant,
 }

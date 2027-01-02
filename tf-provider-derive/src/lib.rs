@@ -21,11 +21,11 @@
 mod placeholder;
 
 use proc_macro2::{Span, TokenStream, TokenTree};
-use quote::{format_ident, quote, quote_spanned};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::{
-    Attribute, Data, DeriveInput, Error, Expr, ExprLit, Field, Fields, GenericParam, Generics,
-    Index, Lifetime, LifetimeParam, Lit, LitInt, LitStr, Result, Token, Type, WherePredicate,
-    ext::IdentExt, parse_quote, punctuated::Punctuated, spanned::Spanned,
+    Attribute, Data, DeriveInput, Error, Expr, ExprLit, ExprPath, Field, Fields, GenericParam,
+    Generics, Index, Lifetime, LifetimeParam, Lit, LitInt, LitStr, Result, Token, Type,
+    WherePredicate, ext::IdentExt, parse_quote, punctuated::Punctuated, spanned::Spanned,
 };
 
 /// Derive the schema, and the serialization, from a structure
@@ -33,7 +33,7 @@ use syn::{
 /// See the documentation of `tf_provider::schema::ValueLike`.
 ///
 /// The traits are implemented even if there is an error, so that it is the only one that is reported.
-#[proc_macro_derive(Schema, attributes(tf))]
+#[proc_macro_derive(Schema, attributes(tf, serde))]
 pub fn derive_schema(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     let input = TokenStream::from(input);
     syn::parse2(input.clone())
@@ -77,11 +77,20 @@ struct FieldOptions {
     block: bool,
     /// Contains all the remaining elements when the structure is read from a sequence
     variadic: bool,
+    /// Functions that convert the field, from the annotations of serde
+    serialize_with: Option<ExprPath>,
+    deserialize_with: Option<ExprPath>,
 }
 
 impl StructOptions {
     fn parse(attrs: &[Attribute]) -> Result<Self> {
         let mut options = Self::default();
+        if let Some(attr) = attrs.iter().find(|attr| attr.path().is_ident("serde")) {
+            return Err(Error::new_spanned(
+                attr,
+                "the annotations of serde are only supported on the fields",
+            ));
+        }
         for attr in attrs.iter().filter(|attr| attr.path().is_ident("tf")) {
             attr.parse_nested_meta(|meta| {
                 match meta.path.require_ident()?.to_string().as_str() {
@@ -126,7 +135,51 @@ impl FieldOptions {
                 Ok(())
             })?;
         }
+        options.parse_serde(&field.attrs)?;
         Ok(options)
+    }
+
+    /// Only the annotations that have no effect on the schema are supported
+    fn parse_serde(&mut self, attrs: &[Attribute]) -> Result<()> {
+        for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
+            attr.parse_nested_meta(|meta| {
+                let function = || meta.value()?.parse::<LitStr>()?.parse::<ExprPath>();
+                let (serialize, deserialize) = match meta.path.require_ident()?.to_string().as_str() {
+                    "with" => {
+                        let module = function()?;
+                        let member = |name| -> ExprPath { parse_quote!(#module::#name) };
+                        (Some(member(quote!(serialize))), Some(member(quote!(deserialize))))
+                    }
+                    "serialize_with" => (Some(function()?), None),
+                    "deserialize_with" => (None, Some(function()?)),
+                    "borrow" => return Err(meta.error("use `#[tf(borrow)]` instead")),
+                    "rename" => return Err(meta.error("use `#[tf(rename = \"...\")]` instead")),
+                    _ => {
+                        return Err(meta.error(
+                            "expected `with`, `serialize_with`, or `deserialize_with`: the others could change the names, or the structure, of what is in the schema",
+                        ));
+                    }
+                };
+                if (serialize.is_some() && self.serialize_with.is_some())
+                    || (deserialize.is_some() && self.deserialize_with.is_some())
+                {
+                    return Err(meta.error("the field already has a function for this conversion"));
+                }
+                self.serialize_with = self.serialize_with.take().or(serialize);
+                self.deserialize_with = self.deserialize_with.take().or(deserialize);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Reference to what is serialized for the field
+    fn serialized(&self, member: &impl ToTokens, index: usize) -> TokenStream {
+        if self.serialize_with.is_some() {
+            quote!(&::tf_provider::__private::Converted::<Self, _, #index>::new(&self.#member))
+        } else {
+            quote!(&self.#member)
+        }
     }
 
     /// Expression of type `AttributeConstraint`
@@ -216,7 +269,11 @@ impl FieldOptions {
     }
 
     fn check_block(&self, field: &Field) -> Result<()> {
-        if self.is_attribute() || self.variadic {
+        if self.is_attribute()
+            || self.variadic
+            || self.serialize_with.is_some()
+            || self.deserialize_with.is_some()
+        {
             return Err(Error::new(
                 field.span(),
                 "a block only supports the options `borrow`, `rename`, `description`, and `validate`",
@@ -272,14 +329,13 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
     let mut terraform_type = format_ident!("Struct");
     let mut serialize = Vec::new();
     let mut decode = Vec::new();
-    let mut borrowed = Vec::new();
+    let mut serde = Serde::default();
     let mut errors: Option<Error> = None;
     let is_generic = is_generic(&input.generics);
     let mut checks = Vec::new();
     let mut generic_checks = Vec::new();
     let mut validate = Vec::new();
     let mut bounds: Vec<WherePredicate> = Vec::new();
-    let mut types: Vec<&Type> = Vec::new();
     // From the arguments of a function
     let mut arguments = Vec::new();
 
@@ -294,7 +350,6 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
             check_name(&name, &names)?;
 
             let ty = &field.ty;
-            types.push(ty);
             let description = description(&opts.description, &field.attrs);
             let mut value;
             let decoded;
@@ -331,8 +386,8 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     let __visitor = __visitor.block(#info, |__value| &__value.#ident);
                 });
             } else {
-                value = quote!(&self.#ident);
-                let seed = match &opts.attr_type {
+                value = opts.serialized(ident, index);
+                let mut seed = match &opts.attr_type {
                     Some(schema_type) => {
                         let nullable = opts.is_nullable();
                         // Only the trait is imported: the type of the field could have the name of the others
@@ -343,14 +398,21 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     }
                     None => quote_spanned!(span=> ::tf_provider::__private::attribute::<#ty>()),
                 };
-                decoded = quote_spanned!(span=> __map.next_value_seed(#seed)?);
+                let mut converted = TokenStream::new();
+                if opts.deserialize_with.is_some() {
+                    let (_, ty_generics, _) = input.generics.split_for_impl();
+                    let structure = &input.ident;
+                    seed = quote_spanned!(span=> #seed.with::<::tf_provider::__private::Converted<#structure #ty_generics, #ty, #index>>());
+                    converted = quote!(.value);
+                }
+                decoded = quote_spanned!(span=> __map.next_value_seed(#seed)? #converted);
                 arguments.push(if opts.variadic {
                     quote_spanned!(span=> ::tf_provider::__private::serde::de::DeserializeSeed::deserialize(
                         #seed,
                         ::tf_provider::__private::serde::de::value::SeqAccessDeserializer::new(__seq),
-                    )?)
+                    )? #converted)
                 } else {
-                    quote_spanned!(span=> ::tf_provider::__private::required(__seq.next_element_seed(#seed)?, #name)?)
+                    quote_spanned!(span=> ::tf_provider::__private::required(__seq.next_element_seed(#seed)?, #name)? #converted)
                 });
                 let constraint = opts.constraint(field)?;
                 let (sensitive, deprecated, variadic) =
@@ -387,7 +449,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                     quote!((#function)(&self.#ident, __diags, __path.clone().attribute(#name));),
                 );
             }
-            find_lifetimes(quote!(#ty), opts.borrow, &mut borrowed);
+            serde.add_field(index, ty, &opts);
             serialize.push(quote!(__state.serialize_field(#name, #value)?;));
             decode.push(decoded);
             idents.push(ident);
@@ -513,7 +575,7 @@ fn expand(input: DeriveInput) -> Result<TokenStream> {
                 )
         }
     };
-    let serde = serde_impls(&input, &bounds, &types, &borrowed, serialize, deserialize);
+    let serde = serde.implementations(&input, &bounds, serialize, deserialize);
 
     Ok(quote! {
         #(#checks)*
@@ -544,7 +606,10 @@ fn expand_tuple(
     }
     let is_tuple = fields.len() > 1;
     let types: Vec<_> = fields.iter().map(|field| &field.ty).collect();
-    let mut borrowed = Vec::new();
+    let mut serde = Serde::default();
+    let mut serialized = Vec::new();
+    let mut decoded_types = Vec::new();
+    let mut decoded = Vec::new();
     let mut validate = Vec::new();
     for (index, field) in fields.iter().enumerate() {
         let opts = FieldOptions::parse(field)?;
@@ -559,7 +624,16 @@ fn expand_tuple(
             validate.push(quote!((#function)(&self.#member, __diags, #path);));
         }
         let ty = &field.ty;
-        find_lifetimes(quote!(#ty), opts.borrow, &mut borrowed);
+        serde.add_field(index, ty, &opts);
+        serialized.push(opts.serialized(&member, index));
+        let var = format_ident!("__field{index}");
+        if opts.deserialize_with.is_some() {
+            decoded_types.push(quote!(::tf_provider::__private::Converted<Self, #ty, #index>));
+            decoded.push(quote!(#var.value));
+        } else {
+            decoded_types.push(quote!(#ty));
+            decoded.push(quote!(#var));
+        }
     }
 
     // The structure is the same as its content
@@ -576,6 +650,8 @@ fn expand_tuple(
         .collect();
     let value = content(members.map(|member| quote!(&self.#member)).collect());
     let pattern = content(vars.iter().map(|var| quote!(#var)).collect());
+    let serialized = content(serialized);
+    let decoded_type = content(decoded_types);
     let ty = content(types.iter().map(|ty| quote!(#ty)).collect());
     let like = quote!(<#ty as ::tf_provider::schema::ValueLike>);
 
@@ -621,17 +697,15 @@ fn expand_tuple(
             #(#validate)*
         },
     );
-    let serde = serde_impls(
+    let serde = serde.implementations(
         input,
         &[],
-        &types,
-        &borrowed,
-        quote!(::tf_provider::__private::serde::Serialize::serialize(&#value, __serializer)),
+        quote!(::tf_provider::__private::serde::Serialize::serialize(&#serialized, __serializer)),
         |_| {
             quote! {
                 let #pattern =
-                    <#ty as ::tf_provider::__private::serde::Deserialize>::deserialize(__deserializer)?;
-                ::std::result::Result::Ok(Self(#(#vars),*))
+                    <#decoded_type as ::tf_provider::__private::serde::Deserialize>::deserialize(__deserializer)?;
+                ::std::result::Result::Ok(Self(#(#decoded),*))
             }
         },
     );
@@ -677,39 +751,114 @@ fn value_like(
     }
 }
 
-/// Implementations of `Serialize`, and `Deserialize`, from the content of their method
-fn serde_impls(
-    input: &DeriveInput,
-    bounds: &[WherePredicate],
-    types: &[&Type],
-    borrowed: &[String],
-    serialize: TokenStream,
-    deserialize: impl FnOnce(&Generics) -> TokenStream,
-) -> TokenStream {
-    let ident = &input.ident;
-    let (ser_generics, de_generics) = serde_generics(&input.generics, bounds, types, borrowed);
-    let deserialize = deserialize(&de_generics);
-    let (_, ty_generics, _) = input.generics.split_for_impl();
-    let (ser_impl, _, ser_where) = ser_generics.split_for_impl();
-    let (de_impl, _, de_where) = de_generics.split_for_impl();
-    quote! {
-        #[automatically_derived]
-        impl #ser_impl ::tf_provider::__private::serde::Serialize for #ident #ty_generics #ser_where {
-            fn serialize<__S: ::tf_provider::__private::serde::Serializer>(
-                &self,
-                __serializer: __S,
-            ) -> ::std::result::Result<__S::Ok, __S::Error> {
-                #serialize
-            }
-        }
+/// What the fields require for the implementations of `Serialize`, and `Deserialize`
+#[derive(Default)]
+struct Serde {
+    serialize_bounds: Vec<WherePredicate>,
+    deserialize_bounds: Vec<WherePredicate>,
+    /// Lifetimes that borrow from the input
+    borrowed: Vec<String>,
+    serialize_with: Vec<Conversion>,
+    deserialize_with: Vec<Conversion>,
+}
 
-        #[automatically_derived]
-        impl #de_impl ::tf_provider::__private::serde::Deserialize<'__de> for #ident #ty_generics #de_where {
-            fn deserialize<__D: ::tf_provider::__private::serde::Deserializer<'__de>>(
-                __deserializer: __D,
-            ) -> ::std::result::Result<Self, __D::Error> {
-                #deserialize
+/// Index and type of a field, and function that converts it
+type Conversion = (usize, Type, ExprPath);
+
+impl Serde {
+    fn add_field(&mut self, index: usize, ty: &Type, opts: &FieldOptions) {
+        // The bounds of a field can be stronger than the ones of the parameters: `Dynamic<T>`
+        match &opts.serialize_with {
+            Some(function) => self
+                .serialize_with
+                .push((index, ty.clone(), function.clone())),
+            None => self
+                .serialize_bounds
+                .push(parse_quote!(#ty: ::tf_provider::__private::serde::Serialize)),
+        }
+        match &opts.deserialize_with {
+            Some(function) => self
+                .deserialize_with
+                .push((index, ty.clone(), function.clone())),
+            None => self
+                .deserialize_bounds
+                .push(parse_quote!(#ty: ::tf_provider::__private::serde::Deserialize<'__de>)),
+        }
+        find_lifetimes(quote!(#ty), opts.borrow, &mut self.borrowed);
+    }
+
+    /// Implementations from the content of their method
+    fn implementations(
+        &self,
+        input: &DeriveInput,
+        bounds: &[WherePredicate],
+        serialize: TokenStream,
+        deserialize: impl FnOnce(&Generics) -> TokenStream,
+    ) -> TokenStream {
+        let ident = &input.ident;
+        let (_, ty_generics, _) = input.generics.split_for_impl();
+        let ser_generics = with_bounds(&input.generics, &[bounds, &self.serialize_bounds].concat());
+        let (ser_impl, _, ser_where) = ser_generics.split_for_impl();
+        let mut de_generics = with_bounds(
+            &input.generics,
+            &[bounds, &self.deserialize_bounds].concat(),
+        );
+        let mut de = LifetimeParam::new(Lifetime::new("'__de", Span::call_site()));
+        let lifetimes = input.generics.lifetimes().map(|def| def.lifetime.clone());
+        de.bounds.extend(
+            lifetimes.filter(|lifetime| self.borrowed.contains(&lifetime.ident.to_string())),
+        );
+        de_generics.params.insert(0, GenericParam::Lifetime(de));
+        let deserialize = deserialize(&de_generics);
+        let (de_impl, _, de_where) = de_generics.split_for_impl();
+
+        let serialize_with = self.serialize_with.iter().map(|(index, ty, function)| {
+            quote! {
+                #[automatically_derived]
+                impl #ser_impl ::tf_provider::__private::SerializeWith<#ty, #index> for #ident #ty_generics #ser_where {
+                    fn serialize_with<__S: ::tf_provider::__private::serde::Serializer>(
+                        __value: &#ty,
+                        __serializer: __S,
+                    ) -> ::std::result::Result<__S::Ok, __S::Error> {
+                        #function(__value, __serializer)
+                    }
+                }
             }
+        });
+        let deserialize_with = self.deserialize_with.iter().map(|(index, ty, function)| {
+            quote! {
+                #[automatically_derived]
+                impl #de_impl ::tf_provider::__private::DeserializeWith<'__de, #ty, #index> for #ident #ty_generics #de_where {
+                    fn deserialize_with<__D: ::tf_provider::__private::serde::Deserializer<'__de>>(
+                        __deserializer: __D,
+                    ) -> ::std::result::Result<#ty, __D::Error> {
+                        #function(__deserializer)
+                    }
+                }
+            }
+        });
+        quote! {
+            #[automatically_derived]
+            impl #ser_impl ::tf_provider::__private::serde::Serialize for #ident #ty_generics #ser_where {
+                fn serialize<__S: ::tf_provider::__private::serde::Serializer>(
+                    &self,
+                    __serializer: __S,
+                ) -> ::std::result::Result<__S::Ok, __S::Error> {
+                    #serialize
+                }
+            }
+
+            #[automatically_derived]
+            impl #de_impl ::tf_provider::__private::serde::Deserialize<'__de> for #ident #ty_generics #de_where {
+                fn deserialize<__D: ::tf_provider::__private::serde::Deserializer<'__de>>(
+                    __deserializer: __D,
+                ) -> ::std::result::Result<Self, __D::Error> {
+                    #deserialize
+                }
+            }
+
+            #(#serialize_with)*
+            #(#deserialize_with)*
         }
     }
 }
@@ -748,34 +897,6 @@ fn with_bounds(generics: &Generics, bounds: &[WherePredicate]) -> Generics {
         predicates.extend(bounds.iter().cloned());
     }
     generics
-}
-
-/// Generics of the implementations of `Serialize`, and `Deserialize`
-fn serde_generics(
-    generics: &Generics,
-    bounds: &[WherePredicate],
-    types: &[&Type],
-    borrowed: &[String],
-) -> (Generics, Generics) {
-    // The bounds of a field can be stronger than the ones of the parameters: `Dynamic<T>`
-    let generics_for = |serde: TokenStream| {
-        let mut bounds = bounds.to_vec();
-        bounds.extend(types.iter().map(|ty| -> WherePredicate {
-            parse_quote!(#ty: ::tf_provider::__private::serde::#serde)
-        }));
-        with_bounds(generics, &bounds)
-    };
-    let ser_generics = generics_for(quote!(Serialize));
-    let mut de_generics = generics_for(quote!(Deserialize<'__de>));
-    let mut de = LifetimeParam::new(Lifetime::new("'__de", Span::call_site()));
-    de.bounds.extend(
-        generics
-            .lifetimes()
-            .map(|def| def.lifetime.clone())
-            .filter(|lifetime| borrowed.contains(&lifetime.ident.to_string())),
-    );
-    de_generics.params.insert(0, GenericParam::Lifetime(de));
-    (ser_generics, de_generics)
 }
 
 /// Find the lifetimes of the references, or all of them, in a type
