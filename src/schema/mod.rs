@@ -588,7 +588,7 @@ impl FunctionSchema {
     /// Its fields are the arguments, in the same order. Its description is the one of the function.
     /// A tuple cannot be used: Terraform requires the names of the arguments, and shows them in its messages.
     ///
-    /// The summary can be added afterwards:
+    /// Only the summary has to be given:
     ///
     /// ```
     /// use tf_provider::{Diagnostics, Function, schema::{FunctionSchema, Schema}};
@@ -611,10 +611,7 @@ impl FunctionSchema {
     ///     type Output<'a> = String;
     ///
     ///     fn schema(&self, _diags: &mut Diagnostics) -> Option<FunctionSchema> {
-    ///         Some(FunctionSchema {
-    ///             summary: "Join strings".into(),
-    ///             ..FunctionSchema::of::<Self::Input<'_>, Self::Output<'_>>()
-    ///         })
+    ///         Some(FunctionSchema::of::<Self::Input<'_>, Self::Output<'_>>("Join strings"))
     ///     }
     ///
     ///     async fn call<'a>(&self, _diags: &mut Diagnostics, args: JoinArgs) -> Option<String> {
@@ -623,6 +620,7 @@ impl FunctionSchema {
     /// }
     ///
     /// let schema = Join.schema(&mut Diagnostics::default()).unwrap();
+    /// assert_eq!(schema.summary, "Join strings");
     /// assert_eq!(schema.parameters[0].name, "separator");
     /// assert_eq!(schema.variadic.unwrap().name, "parts");
     /// ```
@@ -646,14 +644,14 @@ impl FunctionSchema {
     /// # Panics
     ///
     /// If an argument has an option that only makes sense for an attribute, like `computed` or `sensitive`.
-    pub fn of<I: ValueLike<Type: AsArguments>, O: AttributeLike>() -> Self {
+    pub fn of<I: ValueLike<Type: AsArguments>, O: AttributeLike>(summary: impl ToString) -> Self {
         const {
             assert!(
                 !I::NULLABLE && !I::UNKNOWN,
                 "the arguments of a function are always present: use the structure without a wrapper"
             );
         }
-        Of::<I>::ELEMENT.function(&Of::<O>::ELEMENT)
+        Of::<I>::ELEMENT.function(summary.to_string(), &Of::<O>::ELEMENT)
     }
 }
 

@@ -1,7 +1,7 @@
 error[E0277]: `(i64, std::string::String)` cannot be the arguments of a function
   --> tests/compile_errors/functions.rs:19:34
    |
-19 |     let _ = FunctionSchema::of::<(i64, String), i64>();
+19 |     let _ = FunctionSchema::of::<(i64, String), i64>("");
    |                                  ^^^^^^^^^^^^^ the trait `schema::sealed::AsArguments` is not implemented for `(i64, std::string::String)`
    |
    = note: the arguments are the fields of a structure that derives `Schema`, and that has no blocks: Terraform requires their names, so a tuple cannot be used
@@ -9,13 +9,13 @@ error[E0277]: `(i64, std::string::String)` cannot be the arguments of a function
 note: required by a bound in `FunctionSchema::of`
   --> src/schema/mod.rs
    |
-   |     pub fn of<I: ValueLike<Type: AsArguments>, O: AttributeLike>() -> Self {
+   |     pub fn of<I: ValueLike<Type: AsArguments>, O: AttributeLike>(summary: impl ToString) -> Self {
    |                                  ^^^^^^^^^^^ required by this bound in `FunctionSchema::of`
 
 error[E0277]: `StructWithBlocks<Blocks>` cannot be the arguments of a function
   --> tests/compile_errors/functions.rs:20:34
    |
-20 |     let _ = FunctionSchema::of::<Blocks, i64>();
+20 |     let _ = FunctionSchema::of::<Blocks, i64>("");
    |                                  ^^^^^^ the trait `schema::sealed::AsArguments` is not implemented for `StructWithBlocks<Blocks>`
    |
    = note: the arguments are the fields of a structure that derives `Schema`, and that has no blocks: Terraform requires their names, so a tuple cannot be used
@@ -23,13 +23,13 @@ error[E0277]: `StructWithBlocks<Blocks>` cannot be the arguments of a function
 note: required by a bound in `FunctionSchema::of`
   --> src/schema/mod.rs
    |
-   |     pub fn of<I: ValueLike<Type: AsArguments>, O: AttributeLike>() -> Self {
+   |     pub fn of<I: ValueLike<Type: AsArguments>, O: AttributeLike>(summary: impl ToString) -> Self {
    |                                  ^^^^^^^^^^^ required by this bound in `FunctionSchema::of`
 
 error[E0277]: `StructWithBlocks<Blocks>` cannot be used as an attribute
   --> tests/compile_errors/functions.rs:21:41
    |
-21 |     let _ = FunctionSchema::of::<Inner, Blocks>();
+21 |     let _ = FunctionSchema::of::<Inner, Blocks>("");
    |                                         ^^^^^^ the trait `schema::sealed::AsAttribute` is not implemented for `StructWithBlocks<Blocks>`
    |
    = note: if it is a structure with nested blocks, it can only be used as a block: add `#[tf(block)]` to the field
@@ -47,5 +47,5 @@ error[E0277]: `StructWithBlocks<Blocks>` cannot be used as an attribute
 note: required by a bound in `FunctionSchema::of`
   --> src/schema/mod.rs
    |
-   |     pub fn of<I: ValueLike<Type: AsArguments>, O: AttributeLike>() -> Self {
+   |     pub fn of<I: ValueLike<Type: AsArguments>, O: AttributeLike>(summary: impl ToString) -> Self {
    |                                                   ^^^^^^^^^^^^^ required by this bound in `FunctionSchema::of`

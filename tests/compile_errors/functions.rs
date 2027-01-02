@@ -16,7 +16,7 @@ struct Inner {
 }
 
 fn main() {
-    let _ = FunctionSchema::of::<(i64, String), i64>();
-    let _ = FunctionSchema::of::<Blocks, i64>();
-    let _ = FunctionSchema::of::<Inner, Blocks>();
+    let _ = FunctionSchema::of::<(i64, String), i64>("");
+    let _ = FunctionSchema::of::<Blocks, i64>("");
+    let _ = FunctionSchema::of::<Inner, Blocks>("");
 }

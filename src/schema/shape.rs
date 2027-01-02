@@ -190,7 +190,7 @@ impl Element {
     }
 
     /// Schema of the function that has these arguments
-    pub(super) fn function(&self, output: &Self) -> FunctionSchema {
+    pub(super) fn function(&self, summary: String, output: &Self) -> FunctionSchema {
         let Shape::Structure(structure) = &self.shape else {
             unreachable!("only the structures can be used as arguments");
         };
@@ -214,9 +214,9 @@ impl Element {
             parameters,
             variadic,
             return_type: output.function_type(),
+            summary,
             description: (self.description)(),
             deprecated: structure.deprecated.then(String::new),
-            ..Default::default()
         }
     }
 }

@@ -1659,18 +1659,18 @@ fn function() {
         parameters,
         variadic: Some(parameter("rest", rest, true, true)),
         return_type: object(&["a"]),
-        summary: String::new(),
+        summary: "Summary".into(),
         description: Description::markdown("Of the function"),
         deprecated: Some(String::new()),
     };
-    assert_eq!(FunctionSchema::of::<Args, Inner>(), expected);
+    assert_eq!(FunctionSchema::of::<Args, Inner>("Summary"), expected);
 
     let expected = FunctionSchema {
         return_type: Type::Any,
         description: Description::markdown(""),
         ..Default::default()
     };
-    assert_eq!(FunctionSchema::of::<Empty, Dynamic>(), expected);
+    assert_eq!(FunctionSchema::of::<Empty, Dynamic>(""), expected);
 }
 
 #[test]
@@ -1681,7 +1681,7 @@ fn function_argument_options() {
         #[tf(sensitive)]
         secret: String,
     }
-    crate::schema::FunctionSchema::of::<Args, bool>();
+    crate::schema::FunctionSchema::of::<Args, bool>("");
 }
 
 /// The structures can only be read from a sequence when they are the arguments of a function
@@ -1747,7 +1747,7 @@ fn variadic_attribute() {
     let raw = RawValue::serialize(&mut diags, &state).unwrap();
     assert_eq!(raw.deserialize(&mut diags), Some(state));
 
-    let variadic = crate::schema::FunctionSchema::of::<Args, bool>().variadic;
+    let variadic = crate::schema::FunctionSchema::of::<Args, bool>("").variadic;
     assert_eq!(variadic.unwrap().param_type, crate::schema::Type::String);
 }
 
@@ -1768,7 +1768,7 @@ fn variadic_not_last() {
                 .typed::<types::Bool>(last);
         }
     }
-    crate::schema::FunctionSchema::of::<Args, bool>();
+    crate::schema::FunctionSchema::of::<Args, bool>("");
 }
 
 /// The private states are in plain Message Pack, without the rules of Terraform

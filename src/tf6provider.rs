@@ -610,7 +610,7 @@ mod tests {
         type Output<'a> = i64;
 
         fn schema(&self, _diags: &mut Diagnostics) -> Option<FunctionSchema> {
-            Some(FunctionSchema::of::<CheckArgs, i64>())
+            Some(FunctionSchema::of::<CheckArgs, i64>("Check"))
         }
         async fn call<'a>(&self, diags: &mut Diagnostics, args: CheckArgs) -> Option<i64> {
             args.validate(diags, AttributePath::root());

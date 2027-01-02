@@ -39,10 +39,9 @@ impl Function for Add {
     type Output<'a> = i32;
 
     fn schema(&self, _diags: &mut Diagnostics) -> Option<FunctionSchema> {
-        Some(FunctionSchema {
-            summary: "add".into(),
-            ..FunctionSchema::of::<Self::Input<'_>, Self::Output<'_>>()
-        })
+        Some(FunctionSchema::of::<Self::Input<'_>, Self::Output<'_>>(
+            "add",
+        ))
     }
 
     async fn call<'a>(
