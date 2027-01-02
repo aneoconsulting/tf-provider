@@ -16,7 +16,7 @@
 
 //! Description of the types as values: the schema, and all the other rules, are computed from it
 
-use std::{any::type_name, borrow::Cow, marker::PhantomData, ptr};
+use std::{any::type_name, borrow::Cow, collections::HashMap, marker::PhantomData, ptr};
 
 use super::{
     Attribute, AttributeConstraint, AttributeType, Block, Description, FunctionSchema, NestedBlock,
@@ -88,6 +88,8 @@ pub struct Field {
     pub(super) value: &'static Element,
 }
 
+const UNTYPED: &str = "`ValueAny` does not keep its type: use `Dynamic`, or specify the type";
+
 /// Structures that contain the one being visited
 type Parents = Vec<Structure>;
 
@@ -138,32 +140,10 @@ impl Element {
             }
     }
 
-    /// Terraform only knows the names and the types of the attributes inside
+    /// Type of an argument, or of the result, of a function
     fn function_type(&self) -> FunctionType {
-        fn convert(ty: AttributeType) -> FunctionType {
-            let boxed = |ty: Box<AttributeType>| Box::new(convert(*ty));
-            match ty {
-                AttributeType::String => FunctionType::String,
-                AttributeType::Number => FunctionType::Number,
-                AttributeType::Bool => FunctionType::Bool,
-                AttributeType::Any => FunctionType::Any,
-                AttributeType::List(ty) => FunctionType::List(boxed(ty)),
-                AttributeType::Set(ty) => FunctionType::Set(boxed(ty)),
-                AttributeType::Map(ty) => FunctionType::Map(boxed(ty)),
-                AttributeType::Tuple(types) => {
-                    FunctionType::Tuple(types.into_iter().map(convert).collect())
-                }
-                AttributeType::Object(types) => {
-                    let types = types.into_iter().map(|(name, ty)| (name, convert(ty)));
-                    FunctionType::Object(types.collect())
-                }
-                AttributeType::AttributeSingle(_)
-                | AttributeType::AttributeList(_)
-                | AttributeType::AttributeSet(_)
-                | AttributeType::AttributeMap(_) => unreachable!("not a plain type"),
-            }
-        }
-        convert(self.shape.checked_plain_type(&mut Vec::new()))
+        self.shape.check_plain(&mut Vec::new());
+        self.shape.function_type(&mut Vec::new())
     }
 
     fn parameter(&self, field: &Field) -> Parameter {
@@ -379,11 +359,7 @@ impl Shape {
             Self::Number => AttributeType::Number,
             Self::Bool => AttributeType::Bool,
             Self::Dynamic(_) if dynamic => AttributeType::Any,
-            Self::Untyped | Self::Dynamic(_) => {
-                return Err(
-                    "`ValueAny` does not keep its type: use `Dynamic`, or specify the type".into(),
-                );
-            }
+            Self::Untyped | Self::Dynamic(_) => return Err(UNTYPED.into()),
             Self::List(ty) => AttributeType::List(plain(ty)?.into()),
             Self::Set(ty) => AttributeType::Set(plain(ty)?.into()),
             Self::Map(ty) => AttributeType::Map(plain(ty)?.into()),
@@ -399,6 +375,31 @@ impl Shape {
                 AttributeType::Object(types.into_iter().collect::<Result<_, _>>()?)
             }
         })
+    }
+
+    /// Same as [`plain_type`](Self::plain_type), for the functions
+    fn function_type(&self, parents: &mut Parents) -> FunctionType {
+        let mut plain = |ty: &Element| ty.shape.function_type(parents);
+        match self {
+            Self::String => FunctionType::String,
+            Self::Number => FunctionType::Number,
+            Self::Bool => FunctionType::Bool,
+            Self::Dynamic(_) => FunctionType::Any,
+            Self::Untyped => panic!("{UNTYPED}"),
+            Self::List(ty) => FunctionType::List(plain(ty).into()),
+            Self::Set(ty) => FunctionType::Set(plain(ty).into()),
+            Self::Map(ty) => FunctionType::Map(plain(ty).into()),
+            Self::Tuple(types) => FunctionType::Tuple(types.iter().map(|ty| plain(ty)).collect()),
+            Self::Structure(structure) => {
+                let mut types = HashMap::new();
+                let visited = structure.visit(parents, |field, parents| {
+                    let ty = field.value.shape.function_type(parents);
+                    types.insert(field.name.to_string(), ty);
+                });
+                visited.unwrap_or_else(|err| panic!("{err}"));
+                FunctionType::Object(types)
+            }
+        }
     }
 
     /// Type of all the values that are inside a dynamic one, if they cannot have different types
